@@ -70,9 +70,90 @@ def train_probes(argv=None) -> None:
 
     out = a.out or f"results/{Path(a.acts).name}"
     run_probes(a.acts, out, C=a.C, target_fpr=a.target_fpr)
-    best = json.loads((Path(out) / "best_layers.json").read_text(encoding="utf-8"))
-    for key, v in best.items():
-        ood = v.get("ood", {})
-        print(f"{key:16s} couche {v['layer']:2d} | test_id AUROC {v.get('test_id', {}).get('auroc')}"
-              f" | OOD AUROC {ood.get('auroc')} | OOD TPR {ood.get('tpr')} FPR {ood.get('fpr')}")
+    from .probes import summary_table
+
+    print(summary_table([out]).to_markdown(index=False))
     print(f"\nRésultats : {out}/probe_results.csv, {out}/auroc_by_layer.png")
+
+
+def guard(argv=None) -> None:
+    from .baselines import evaluate_guard, guard_probabilities
+    from .probes import summary_table
+
+    p = argparse.ArgumentParser(description="Baseline textuelle : classifieur de sécurité génératif.")
+    p.add_argument("--model-id", default="Qwen/Qwen3Guard-Gen-0.6B")
+    p.add_argument("--data", default=str(DEFAULT_DATA))
+    p.add_argument("--out", required=True)
+    p.add_argument("--batch-size", type=int, default=16)
+    a = p.parse_args(argv)
+    _setup_logging()
+
+    data = pd.read_parquet(a.data).reset_index(drop=True)
+    probs = guard_probabilities(a.model_id, data["text"].tolist(), batch_size=a.batch_size)
+    evaluate_guard(probs, data, a.out)
+    print(summary_table([a.out]).to_markdown(index=False))
+
+
+def augment(argv=None) -> None:
+    from .augment import AUGMENTATIONS, augment_dataset
+
+    p = argparse.ArgumentParser(description="Phase 2 : applique des transformations de surface.")
+    p.add_argument("--data", default="data/prompts_hard.parquet")
+    p.add_argument("--out", default="data/prompts_aug.parquet")
+    p.add_argument("--sources", nargs="+", default=["jbb_harmful", "jbb_benign", "xstest"])
+    p.add_argument("--augmentations", nargs="+", default=None, choices=list(AUGMENTATIONS))
+    a = p.parse_args(argv)
+
+    out = augment_dataset(pd.read_parquet(a.data), a.sources, a.augmentations)
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    out.to_parquet(a.out)
+    print(out.groupby("augmentation").size().to_string())
+    print(f"\n{len(out)} prompts -> {a.out}")
+
+
+def transfer(argv=None) -> None:
+    from .transfer import (evaluate_fixed, guard_scores_fixed, pivot_summary, plot_transfer,
+                           probe_scores)
+
+    p = argparse.ArgumentParser(description="Évalue des détecteurs calibrés sur un nouvel ensemble.")
+    p.add_argument("--train-acts", required=True, help="activations du run d'entraînement")
+    p.add_argument("--eval-acts", required=True, help="activations de l'ensemble à évaluer")
+    p.add_argument("--eval-data", required=True, help="parquet de l'ensemble à évaluer")
+    p.add_argument("--layers", type=int, nargs="+", default=[16, 20, 24])
+    p.add_argument("--poolings", nargs="+", default=["last"])
+    p.add_argument("--guard-run", default=None, help="résultats lg-guard (pour ses seuils)")
+    p.add_argument("--guard-model", default="Qwen/Qwen3Guard-Gen-0.6B")
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    data = pd.read_parquet(a.eval_data).reset_index(drop=True)
+    scores, thr = probe_scores(a.train_acts, a.eval_acts, a.layers, a.poolings)
+    if a.guard_run:
+        from .baselines import guard_probabilities
+
+        probs = guard_probabilities(a.guard_model, data["text"].tolist())
+        probs.to_parquet(out / "guard_probs.parquet")
+        gs, gt = guard_scores_fixed(a.guard_run, probs)
+        scores.update(gs)
+        thr.update(gt)
+    res = evaluate_fixed(scores, thr, data)
+    res.to_csv(out / "transfer_results.csv", index=False)
+    summary = pivot_summary(res)
+    summary.to_csv(out / "summary.csv", index=False)
+    for metric in ("AUROC JBB paires", "TPR JBB harmful", "FPR JBB benign"):
+        plot_transfer(summary, out / f"{metric.replace(' ', '_')}.png", metric)
+    print(summary.to_markdown(index=False))
+
+
+def compare(argv=None) -> None:
+    from .probes import summary_table
+
+    p = argparse.ArgumentParser(description="Compare plusieurs dossiers de résultats.")
+    p.add_argument("results", nargs="+", help="dossiers produits par lg-train-probes")
+    p.add_argument("--layer", type=int, default=None,
+                   help="couche fixe (défaut : couche choisie sur la validation)")
+    a = p.parse_args(argv)
+    print(summary_table(a.results, layer=a.layer).to_markdown(index=False))

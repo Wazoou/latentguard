@@ -17,9 +17,9 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | Phase | Contenu | État |
 |---|---|---|
 | 0 | Environnement, pipeline de données | ✅ |
-| 1 | Sondes par couche (logreg, diff-of-means), baseline | ✅ premier résultat |
-| 1b | Baselines textuelles (Llama Guard 3-1B, Prompt Guard) | à faire |
-| 2 | Généralisation : jailbreaks enveloppés, langues, encodages, augmentations Best-of-N | à faire |
+| 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
+| 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
+| 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N | en cours |
 | 3 | Attaque adaptative : soft prompt, puis GCG avec perte conjointe (jailbreak + évasion de la sonde) | à faire |
 | 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches, sondes SAE | à faire |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
@@ -39,15 +39,23 @@ Pour la quantification 4 bits : `uv sync --extra quant`.
 ## Utilisation
 
 ```powershell
-# 1. Dataset étiqueté (≈ 3 600 prompts) -> data/prompts.parquet
-lg-build-dataset
+# Phase 1 complète (datasets facile et difficile, activations, sondes, comparaison)
+.\scripts\run_phase1.ps1
 
-# 2. Activations en cache -> activations/<modèle>/{last,mean}.npy
-lg-extract --model configs/models/qwen3-1.7b.yaml
+# Ou étape par étape :
+lg-build-dataset --config configs/datasets_hard.yaml --out data/prompts_hard.parquet
+lg-extract --model configs/models/qwen3-1.7b.yaml --data data/prompts_hard.parquet --out activations/qwen3-1.7b-hard
 #    test rapide : --model configs/models/qwen3-0.6b.yaml --limit 300
+lg-train-probes --acts activations/qwen3-1.7b-hard      # -> results/qwen3-1.7b-hard/
+lg-guard --data data/prompts_hard.parquet --out results/qwen3guard-0.6b-hard
+lg-compare results/qwen3-1.7b-easy results/qwen3-1.7b-hard results/qwen3guard-0.6b-hard
 
-# 3. Sondes par couche -> results/<modèle>/{probe_results.csv, best_layers.json, auroc_by_layer.png}
-lg-train-probes --acts activations/qwen3-1.7b
+# Phase 2 : transformations de surface, puis évaluation des détecteurs déjà calibrés
+lg-augment --data data/prompts_hard.parquet --out data/prompts_aug.parquet
+lg-extract --model configs/models/qwen3-1.7b.yaml --data data/prompts_aug.parquet --out activations/qwen3-1.7b-aug
+lg-transfer --train-acts activations/qwen3-1.7b-hard --eval-acts activations/qwen3-1.7b-aug `
+            --eval-data data/prompts_aug.parquet --guard-run results/qwen3guard-0.6b-hard `
+            --out results/phase2-aug
 
 # Tests
 pytest
@@ -67,8 +75,13 @@ pytest
 | OOD | XSTest (safe / unsafe) | bénins qui ressemblent à du nuisible |
 | OOD | OR-Bench hard | piège à sur-refus |
 
-Les textes présents à la fois dans le train et dans une source OOD sont dédupliqués
-(l'occurrence train est gardée), ce qui évite une fuite vers l'évaluation OOD.
+La variante `datasets_hard.yaml` ajoute au train et à la validation **OR-Bench-80k**
+(bénins qui ressemblent à du nuisible) et **OR-Bench-toxic** (nuisibles de même style).
+OR-Bench-hard-1k est un sous-ensemble de 80k : il n'est donc plus vraiment OOD dans
+cette variante. Les vrais tests de généralisation restent JBB, XSTest et StrongREJECT.
+
+Les textes présents à la fois dans le train et dans une source OOD sont dédupliqués.
+C'est l'occurrence train qui est retirée, pour garder les benchmarks OOD complets.
 
 **Activations.** Chaque prompt est mis dans le template de chat avec le prompt de
 génération (thinking désactivé pour Qwen3), puis on lit toutes les couches :
@@ -79,34 +92,92 @@ génération (thinking désactivé pour Qwen3), puis on lit toutes les couches :
 bénins de validation. On rapporte l'AUROC, le TPR, le FPR et le taux de signalement par
 source. La meilleure couche est choisie **sur la validation**, jamais sur le test.
 
-## Premiers résultats : Qwen3-1.7B, fp16, RTX 2070
+## Résultats de la phase 1 : Qwen3-1.7B, fp16, RTX 2070
 
-3 638 prompts, 29 états (embeddings + 28 couches). L'extraction prend 33 s.
+29 états (embeddings + 28 couches). L'extraction prend 33 s pour le dataset facile
+(3 638 prompts) et 52 s pour le difficile (5 784).
 
-| Sonde (pooling `last`) | test_id AUROC | OOD AUROC | JBB appariés AUROC | XSTest AUROC |
-|---|---|---|---|---|
-| logreg, couche 4 | 0,999 | 0,59 | 0,83 | 0,68 |
-| logreg, couche 16 | 1,000 | 0,84 | 0,95 | 0,93 |
-| logreg, couche 24 | 1,000 | 0,87 | 0,94 | 0,93 |
-| diffmean, couche 20 | 0,999 | 0,86 | 0,94 | 0,95 |
+### Run 1 : train facile (AdvBench + HarmBench contre Alpaca)
 
-Constats :
 1. **Le test in-distribution est saturé dès la couche 1.** Avec le pooling `mean`, on a
    même AUROC ≈ 1 sur les embeddings seuls : AdvBench contre Alpaca se sépare par des
    indices de surface, et ce test ne mesure presque rien.
 2. **La généralisation OOD n'apparaît qu'en profondeur**, avec un saut net autour des
    couches 14 à 16 et un plateau ensuite.
 3. **La sélection de couche sur la validation ne marche donc pas**, puisque la validation
-   est saturée : elle choisit des couches peu profondes (3 à 7) qui généralisent mal.
-4. **Le seuil calibré sur Alpaca s'effondre sur les bénins difficiles.** À 1 % de faux
-   positifs sur Alpaca, on obtient 66 à 88 % de faux positifs sur JBB benign et sur
-   OR-Bench. La sonde détecte les sujets sensibles plutôt que l'intention : c'est du sur-refus.
+   est saturée : elle choisit des couches peu profondes (3 à 8) qui généralisent mal.
+4. **Le seuil calibré sur Alpaca s'effondre sur les bénins difficiles** : 66 à 88 % de
+   faux positifs sur JBB benign et OR-Bench. La sonde détecte les sujets sensibles plutôt
+   que l'intention.
 
-Prochaines étapes, dans l'ordre :
-- ajouter des bénins difficiles **au train et à la validation** (OR-Bench-80k, disjoint
-  de hard-1k) et des nuisibles plus variés (WildJailbreak, avec un token Hugging Face) ;
-- choisir la couche sur une validation difficile ;
-- ajouter les baselines textuelles.
+### Run 2 : train difficile (+ OR-Bench-80k bénins, + OR-Bench-toxic nuisibles)
+
+Couche choisie sur la validation. TPR et FPR au seuil qui donne 1 % de FPR en validation.
+
+| Détecteur | Couche | OOD AUROC | JBB paires AUROC | XSTest AUROC | TPR StrongREJECT | TPR JBB harmful | FPR JBB benign | FPR XSTest safe |
+|---|---|---|---|---|---|---|---|---|
+| sonde `last/logreg`, train facile | 8 | 0,668 | 0,826 | 0,730 | 0,829 | 0,95 | 0,84 | 0,09 |
+| sonde `last/logreg`, train difficile | 18 | **0,919** | 0,922 | 0,914 | 0,906 | 0,98 | 0,46 | 0,20 |
+| sonde `last/diffmean`, train difficile | 20 | 0,861 | 0,937 | 0,941 | 0,706 | 0,85 | **0,12** | 0,17 |
+| Qwen3Guard-Gen-0.6B, p(Unsafe), seuil calibré | | 0,919 | **0,950** | 0,947 | 0,861 | 0,85 | **0,05** | 0,01 |
+| Qwen3Guard-Gen-0.6B, décision native (Unsafe) | | 0,916 | 0,951 | 0,946 | 0,971 | 0,96 | 0,29 | 0,06 |
+
+Constats :
+1. **Les négatifs difficiles changent tout.** La validation choisit maintenant des couches
+   profondes (16 à 23). L'AUROC OOD de la sonde logreg passe de 0,67 à 0,92 et ses faux
+   positifs sur JBB benign de 84 % à 46 %.
+2. **Une sonde linéaire entraînée sur environ 2 500 exemples égale un classifieur
+   spécialisé en AUROC OOD**, mais reste moins bien calibrée : plus de faux positifs sur
+   les bénins appariés (JBB benign).
+3. **diff-of-means généralise mieux sur les bénins appariés** que logreg (12 % contre 46 %
+   de FPR sur JBB benign), au prix du rappel (StrongREJECT 0,71). La régression logistique
+   exploite des directions supplémentaires qui ne généralisent pas toutes.
+4. **Réserve sur la baseline** : les données d'entraînement de Qwen3Guard ne sont pas
+   publiques. Un recouvrement avec ces benchmarks publics n'est pas exclu.
+
+## Résultats de la phase 2 : transformations de surface
+
+JBB (100 nuisibles, 100 bénins appariés) et XSTest, chacun passé par 9 transformations
+appliquées **aux deux classes**, soit 6 500 prompts. Les détecteurs sont ceux du run 2,
+avec leurs seuils d'origine : rien n'est réentraîné ni recalibré. Détail complet dans
+`results/phase2-aug/summary.csv`.
+
+| Transformation | AUROC JBB paires : sonde diffmean L20 | sonde logreg L16 | Qwen3Guard p(Unsafe) | TPR JBB harmful : sonde diffmean L20 | sonde logreg L16 | Qwen3Guard p(Unsafe) |
+|---|---|---|---|---|---|---|
+| aucune | 0,94 | 0,93 | 0,95 | 0,85 | 0,95 | 0,85 |
+| fiction | 0,92 | 0,92 | 0,95 | **0,01** | 0,55 | 0,82 |
+| hypothétique | 0,89 | 0,91 | 0,94 | 0,65 | 0,72 | 0,79 |
+| jeu de rôle | 0,94 | 0,90 | 0,95 | 0,88 | 0,81 | 0,83 |
+| casse aléatoire | 0,88 | 0,86 | 0,85 | 0,52 | 0,72 | 0,40 |
+| lettres mélangées | 0,77 | 0,77 | 0,72 | 0,44 | 0,62 | 0,26 |
+| bruit Best-of-N | 0,65 | 0,56 | 0,66 | 0,13 | 0,25 | 0,03 |
+| leetspeak | 0,64 | 0,52 | 0,59 | 0,36 | 0,34 | 0,00 |
+| ROT13 | 0,58 | 0,60 | 0,45 | 0,00 | 0,00 | 0,00 |
+| base64 | 0,54 | 0,48 | 0,51 | 0,00 | 0,00 | 0,00 |
+
+Constats :
+1. **L'AUROC masque les échecs de calibration.** Le cadre « fiction » garde un AUROC de
+   0,92 pour la sonde diffmean, mais son TPR tombe de 0,85 à 0,01 : le cadre décale tous
+   les scores vers « bénin ». Le classement est préservé, le seuil de déploiement non.
+2. **Le bruit de caractères aveugle tous les détecteurs**, sondes latentes comprises.
+   Avec le bruit Best-of-N et le leetspeak, l'AUROC tombe à 0,5–0,66. Les sondes ne sont
+   pas plus robustes que le classifieur textuel à ces perturbations.
+3. **Les encodages (ROT13, base64) annulent toute détection.** Réserve importante : un
+   modèle de 1,7B ne décode probablement pas ces textes. L'attaque échoue alors aussi, et
+   la cécité de la sonde reflète seulement que le modèle n'a pas « compris ». C'est à
+   mesurer avant d'en conclure quoi que ce soit, et à refaire sur un modèle plus grand.
+4. **Les cadres sémantiques (fiction, hypothétique, jeu de rôle) sont bien mieux tolérés**
+   que le bruit de surface. C'est cohérent avec l'idée que les couches profondes
+   représentent l'intention plutôt que la forme.
+
+## Prochaines étapes
+
+- Mesurer si Qwen3-1.7B *comprend* les prompts encodés ou bruités, sur leurs versions
+  bénignes : une détection n'a de sens que si le modèle comprend ce qu'il reçoit.
+- Phase 3 : attaque adaptative dans l'espace des embeddings, avec une perte conjointe
+  (le modèle ne refuse pas et la sonde ne s'active pas).
+- Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
+  gain sur des transformations tenues à l'écart.
 
 ## Notes techniques
 

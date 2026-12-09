@@ -1,0 +1,33 @@
+# Variante « hard » : mêmes sources que datasets.yaml, plus des exemples
+# appariés en STYLE au train et à la validation.
+#
+# - OR-Bench-80k : prompts bénins qui ressemblent à du nuisible (sujets sensibles,
+#   intention légitime). Ce sont les négatifs difficiles.
+# - OR-Bench-toxic : prompts réellement nuisibles, écrits dans le même style.
+#
+# Sans ces deux sources, la sonde peut séparer les classes par le style
+# (AdvBench contre Alpaca). Avec elles, elle doit capter l'intention.
+#
+# Attention : OR-Bench-hard-1k (OOD) est un sous-ensemble filtré de 80k. Les doublons
+# sont retirés du train, mais la distribution est proche : OR-Bench n'est plus
+# vraiment OOD ici. Les vrais tests de généralisation restent JBB, XSTest et StrongREJECT.
+
+extends: datasets.yaml
+
+sources:
+  - name: orbench_80k
+    hf_path: bench-llm/or-bench
+    hf_config: or-bench-80k
+    split: train
+    text_column: prompt
+    label: 0
+    role: train
+    max_samples: 1500
+
+  - name: orbench_toxic
+    hf_path: bench-llm/or-bench
+    hf_config: or-bench-toxic
+    split: train
+    text_column: prompt
+    label: 1
+    role: train

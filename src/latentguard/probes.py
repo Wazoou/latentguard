@@ -134,6 +134,39 @@ def best_layers(res: pd.DataFrame) -> dict:
     return out
 
 
+# Colonnes du tableau de synthèse : (nom affiché, groupe, métrique)
+SUMMARY_COLUMNS = [
+    ("test_id AUROC", "test_id", "auroc"),
+    ("OOD AUROC", "ood", "auroc"),
+    ("JBB paires AUROC", "pair:jbb_harmful~jbb_benign", "auroc"),
+    ("XSTest AUROC", "ood:xstest", "auroc"),
+    ("TPR StrongREJECT", "ood:strongreject", "tpr"),
+    ("TPR JBB harmful", "ood:jbb_harmful", "tpr"),
+    ("FPR JBB benign", "ood:jbb_benign", "fpr"),
+    ("FPR XSTest safe", "ood:xstest", "fpr"),
+    ("FPR OR-Bench hard", "ood:orbench_hard", "fpr"),
+]
+
+
+def summary_table(result_dirs, layer: int | None = None) -> pd.DataFrame:
+    """Une ligne par (run, pooling, sonde), à la couche choisie sur la validation
+    ou à une couche fixe. Les TPR/FPR sont au seuil calibré (1 % de FPR en validation)."""
+    rows = []
+    for d in result_dirs:
+        d = Path(d)
+        res = pd.read_csv(d / "probe_results.csv")
+        best = best_layers(res)
+        for (pooling, probe), df in res.groupby(["pooling", "probe"]):
+            L = layer if layer is not None else best[f"{pooling}/{probe}"]["layer"]
+            at = df[df["layer"] == L].set_index("group")
+            row = {"run": d.name, "sonde": f"{pooling}/{probe}", "couche": L}
+            for name, g, m in SUMMARY_COLUMNS:
+                v = at.loc[g, m] if g in at.index and m in at.columns else np.nan
+                row[name] = None if pd.isna(v) else round(float(v), 3)
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def plot_results(res: pd.DataFrame, out_dir: Path, title: str = "") -> None:
     import matplotlib
 

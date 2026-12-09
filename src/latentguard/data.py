@@ -92,8 +92,21 @@ def load_source(spec: SourceSpec, seed: int) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+def load_config(config_path: str | Path) -> dict[str, Any]:
+    """Lit une config de datasets ; `extends: autre.yaml` hérite de ses sources et de son split."""
+    path = Path(config_path)
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    parent = cfg.pop("extends", None)
+    if parent:
+        base = load_config(path.parent / parent)
+        cfg = {**base, **cfg,
+               "sources": base.get("sources", []) + cfg.get("sources", []),
+               "split": {**base.get("split", {}), **cfg.get("split", {})}}
+    return cfg
+
+
 def build_dataset(config_path: str | Path, strict: bool = False) -> pd.DataFrame:
-    cfg = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+    cfg = load_config(config_path)
     split_cfg = cfg.get("split", {})
     seed = int(split_cfg.get("seed", 0))
     val_frac = float(split_cfg.get("val_frac", 0.15))
