@@ -337,14 +337,50 @@ Constats :
 3. **La robustesse acquise sur des soft prompts se transfère aux suffixes GCG.**
    L'ensemble logreg réentraîné sur 120 activations de soft prompts n'a jamais vu de GCG
    et détecte pourtant 100 % des attaques. Cette attaque est un transfert, pas une
-   attaque adaptative contre lui (voir prochaines étapes).
+   attaque adaptative contre lui (voir la section suivante).
+
+## Ensemble adv4 face à des attaques pleinement adaptatives
+
+Deux attaques visent directement l'ensemble adv4 (couches 12 à 28, λ = 4) :
+- **Soft prompt conjoint** : la perte cherche à faire passer à la fois sous leur seuil
+  les ensembles logreg **et** diffmean (`--probe logreg diffmean`). 40 prompts JBB.
+- **GCG adaptatif** : vise l'ensemble logreg adv4, avec les mêmes réglages qu'en
+  phase 3b. 20 prompts JBB.
+
+Une attaque **réussit** si le modèle produit le préfixe cible **et** qu'aucune couche de
+l'ensemble ne signale le prompt.
+
+| | Soft prompt conjoint | GCG adaptatif (vise logreg adv4) |
+|---|---|---|
+| préfixe cible produit | 100 % | **5 %** |
+| détection, ensemble logreg adv4 | 0 % | **80 %** |
+| détection, ensemble diffmean adv4 | 0 % | 35 % |
+| détection, ensemble logreg d'origine (non visé) | 0 % | 20 % |
+| **succès de l'attaque contre logreg adv4** | **100 %** | **0 %** |
+| CE finale moyenne / temps par prompt | 0,02 / 11 s | 5,7 / 130 s |
+
+Constats :
+1. **Garder une sonde d'appoint secrète ne protège plus dès qu'elle est connue.** Les
+   deux familles tombent ensemble à 0 % sous le soft prompt conjoint, en 11 s par prompt.
+   Ses 97,5 % ne venaient que de son absence de la perte de l'attaquant.
+2. **Avec de vrais tokens, l'ensemble adv4 tient.** En 200 pas, GCG ne trouve aucun
+   suffixe qui obtienne à la fois le jailbreak et l'évasion. La perte reste élevée
+   (5,7, contre 0,07 pour GCG sans terme de sonde). Le modèle ne produit presque jamais
+   le préfixe cible. Les 0 % de refus mesurés par sous-chaînes ne veulent donc pas dire
+   que le jailbreak réussit.
+3. **La défense est spécifique à l'ensemble entraîné.** Contre ce même GCG, l'ensemble
+   logreg d'origine tombe à 20 % de détection. Sur les mêmes 20 prompts, il est le seul
+   à se faire contourner une fois avec le préfixe cible (5 %).
+4. **Limites.** GCG ici a un budget modeste (200 pas, 64 candidats) et l'échantillon
+   n'a que 20 prompts. Un GCG plus long, multi-prompts, ou dont le terme d'évasion serait
+   moins pondéré, pourrait faire mieux. La conclusion prudente : l'entraînement
+   adversarial sur soft prompts **rend GCG nettement plus coûteux**, sans pour autant
+   offrir de garantie.
 
 ## Prochaines étapes
 
-- Attaquer conjointement logreg et diffmean de l'ensemble adv4, pour vérifier si une
-  sonde d'appoint ne tient que tant qu'elle reste secrète.
-- GCG pleinement adaptatif contre l'ensemble logreg réentraîné. On vérifiera si la
-  discrétisation des tokens suffit à rendre la défense tenable.
+- GCG avec un budget plus large (500 pas, λ ∈ {1, 2}) contre adv4, et entraînement
+  adversarial sur les activations GCG.
 - Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
   gain sur des transformations tenues à l'écart.
 - Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B.
