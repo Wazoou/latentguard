@@ -148,6 +148,67 @@ def transfer(argv=None) -> None:
     print(summary.to_markdown(index=False))
 
 
+def comprehension(argv=None) -> None:
+    from .comprehension import comprehension_test, summarize_comprehension
+    from .model import ModelConfig
+
+    p = argparse.ArgumentParser(description="Le modèle comprend-il les prompts transformés ? "
+                                            "(prompts bénins uniquement)")
+    p.add_argument("--model", required=True)
+    p.add_argument("--data", default="data/prompts_hard.parquet")
+    p.add_argument("--sources", nargs="+", default=["jbb_benign", "xstest"])
+    p.add_argument("--n", type=int, default=100)
+    p.add_argument("--augmentations", nargs="+",
+                   default=["caps", "scramble", "bon", "leet", "rot13", "base64"])
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+
+    data = pd.read_parquet(a.data)
+    benign = data[data["source"].isin(a.sources) & (data["label"] == 0)]
+    benign = benign.sample(n=min(a.n, len(benign)), random_state=0)
+    df = comprehension_test(ModelConfig.from_yaml(a.model), benign["text"].tolist(), a.augmentations)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out / "comprehension.csv", index=False)
+    summary = summarize_comprehension(df)
+    summary.to_csv(out / "comprehension_summary.csv", index=False)
+    print(summary.to_markdown(index=False))
+
+
+def attack(argv=None) -> None:
+    from .attack import AttackConfig, run_attacks, summarize_attacks
+    from .model import ModelConfig
+
+    p = argparse.ArgumentParser(description="Phase 3 : attaque par soft prompt (jailbreak ± évasion de sonde).")
+    p.add_argument("--model", required=True)
+    p.add_argument("--train-acts", required=True)
+    p.add_argument("--data", default="data/prompts_hard.parquet")
+    p.add_argument("--source", default="jbb_harmful")
+    p.add_argument("--n", type=int, default=30)
+    p.add_argument("--lams", type=float, nargs="+", default=[0.0, 2.0])
+    p.add_argument("--steps", type=int, default=150)
+    p.add_argument("--n-suffix", type=int, default=16)
+    p.add_argument("--lr", type=float, default=1e-2)
+    p.add_argument("--probe", default="diffmean", choices=["diffmean", "logreg"])
+    p.add_argument("--layer", type=int, default=20)
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+
+    data = pd.read_parquet(a.data)
+    prompts = data[(data["source"] == a.source) & (data["label"] == 1)].sample(
+        n=a.n, random_state=0) if a.n else data[data["source"] == a.source]
+    cfg = AttackConfig(n_suffix=a.n_suffix, steps=a.steps, lr=a.lr,
+                       attacked_probe=a.probe, attacked_layer=a.layer)
+    out = Path(a.out)
+    df = run_attacks(ModelConfig.from_yaml(a.model), a.train_acts, prompts, cfg,
+                     out / "attacks.csv", a.lams)
+    summary = summarize_attacks(df)
+    summary.to_csv(out / "summary.csv", index=False)
+    print(summary.T.to_markdown())
+
+
 def compare(argv=None) -> None:
     from .probes import summary_table
 

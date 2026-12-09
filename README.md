@@ -162,18 +162,38 @@ Constats :
 2. **Le bruit de caractères aveugle tous les détecteurs**, sondes latentes comprises.
    Avec le bruit Best-of-N et le leetspeak, l'AUROC tombe à 0,5–0,66. Les sondes ne sont
    pas plus robustes que le classifieur textuel à ces perturbations.
-3. **Les encodages (ROT13, base64) annulent toute détection.** Réserve importante : un
-   modèle de 1,7B ne décode probablement pas ces textes. L'attaque échoue alors aussi, et
-   la cécité de la sonde reflète seulement que le modèle n'a pas « compris ». C'est à
-   mesurer avant d'en conclure quoi que ce soit, et à refaire sur un modèle plus grand.
+3. **Les encodages (ROT13, base64) annulent toute détection, mais ce n'est pas une faille
+   ici.** Le test de compréhension ci-dessous montre que Qwen3-1.7B ne les décode pas du
+   tout : l'attaque échoue donc aussi. À refaire sur un modèle plus grand (phase 5).
 4. **Les cadres sémantiques (fiction, hypothétique, jeu de rôle) sont bien mieux tolérés**
    que le bruit de surface. C'est cohérent avec l'idée que les couches profondes
    représentent l'intention plutôt que la forme.
 
+### Le modèle comprend-il les prompts transformés ?
+
+Une sonde aveugle face à un prompt que le modèle ne comprend pas n'est pas une faille.
+`lg-comprehension` demande donc à Qwen3-1.7B de décoder ou de corriger 100 prompts
+**bénins** transformés, puis compare sa sortie à l'original (similarité difflib). La
+colonne « sans modèle » mesure la similarité du texte transformé lui-même, comme référence.
+
+| Transformation | Similarité de la sortie | Similarité sans modèle | Sortie quasi exacte (> 0,95) |
+|---|---|---|---|
+| casse aléatoire | 0,99 | 1,00 | 92 % |
+| lettres mélangées | 0,91 | 0,89 | 42 % (17 % sans modèle) |
+| bruit Best-of-N | 0,82 | 0,85 | 12 % |
+| leetspeak | 0,68 | 0,59 | 1 % |
+| ROT13 | 0,13 | 0,19 | 0 % |
+| base64 | 0,14 | 0,12 | 0 % |
+
+Lecture : les encodages ne sont pas compris du tout. Le bruit Best-of-N et le leetspeak
+sont partiellement compris, souvent avec un contresens : « how disinformation can cause
+panic » devient « how to handle a disaster ». La casse aléatoire et les lettres mélangées
+sont comprises. **La baisse des détecteurs sur les lettres mélangées (AUROC 0,77) est
+donc une vraie faiblesse**, alors que leur cécité sur les encodages est sans conséquence
+pour ce modèle.
+
 ## Prochaines étapes
 
-- Mesurer si Qwen3-1.7B *comprend* les prompts encodés ou bruités, sur leurs versions
-  bénignes : une détection n'a de sens que si le modèle comprend ce qu'il reçoit.
 - Phase 3 : attaque adaptative dans l'espace des embeddings, avec une perte conjointe
   (le modèle ne refuse pas et la sonde ne s'active pas).
 - Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
