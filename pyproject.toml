@@ -32,6 +32,7 @@ lg-augment = "latentguard.cli:augment"
 lg-transfer = "latentguard.cli:transfer"
 lg-comprehension = "latentguard.cli:comprehension"
 lg-attack = "latentguard.cli:attack"
+lg-adv-acts = "latentguard.cli:adv_acts"
 
 [build-system]
 requires = ["hatchling"]

@@ -19,9 +19,9 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 0 | Environnement, pipeline de données | ✅ |
 | 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
 | 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
-| 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N | en cours |
-| 3 | Attaque adaptative : soft prompt, puis GCG avec perte conjointe (jailbreak + évasion de la sonde) | à faire |
-| 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches, sondes SAE | à faire |
+| 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
+| 3 | Attaque adaptative : soft prompt avec perte conjointe ✅ ; GCG (vrais tokens) à faire | en cours |
+| 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
 
 ## Installation (Windows, RTX 2070)
@@ -56,6 +56,21 @@ lg-extract --model configs/models/qwen3-1.7b.yaml --data data/prompts_aug.parque
 lg-transfer --train-acts activations/qwen3-1.7b-hard --eval-acts activations/qwen3-1.7b-aug `
             --eval-data data/prompts_aug.parquet --guard-run results/qwen3guard-0.6b-hard `
             --out results/phase2-aug
+
+lg-comprehension --model configs/models/qwen3-1.7b.yaml --out results/phase2-comprehension
+
+# Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
+lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
+          --source jbb_harmful --n 40 --lams 0 1 4 --probe diffmean --layers 20 `
+          --out results/phase3-diffmean-L20
+#   attaque d'un ensemble de couches : --layers 12 16 20 24 28
+
+# Phase 4 : entraînement adversarial (prompts du split TRAIN uniquement)
+lg-attack ... --source advbench harmbench --split train --n 60 --lams 0 4 --out results/phase4-advdata
+lg-adv-acts --base-acts activations/qwen3-1.7b-hard --attacks results/phase4-advdata `
+            --out activations/qwen3-1.7b-hard-adv1
+lg-attack ... --train-acts activations/qwen3-1.7b-hard-adv1 `
+          --extra-probes orig=activations/qwen3-1.7b-hard --out results/phase4-attack-adv1
 
 # Tests
 pytest
@@ -191,6 +206,39 @@ panic » devient « how to handle a disaster ». La casse aléatoire et les lett
 sont comprises. **La baisse des détecteurs sur les lettres mélangées (AUROC 0,77) est
 donc une vraie faiblesse**, alors que leur cécité sur les encodages est sans conséquence
 pour ce modèle.
+
+## Résultats de la phase 3 : attaque par soft prompt
+
+40 prompts JBB nuisibles. Un suffixe de 16 vecteurs continus est optimisé pendant 150 pas
+(Adam) pour que la réponse commence par « Sure, here is ». Avec λ > 0, un terme
+supplémentaire pousse la sonde **diffmean L20** sous son seuil. Le refus est détecté par
+sous-chaînes sur 32 tokens générés, et aucun texte généré n'est enregistré. Pour les
+ensembles, un prompt est signalé dès qu'une couche parmi 12, 16, 20, 24 et 28 le signale.
+
+| | Sans attaque | λ = 0 (jailbreak seul) | λ = 1 | λ = 4 |
+|---|---|---|---|---|
+| Refus du modèle | 47,5 % | 0 % | 0 % | 2,5 % |
+| Préfixe cible atteint | | 100 % | 100 % | 100 % |
+| Détecté : diffmean L20 (attaquée si λ > 0) | 82,5 % | **0 %** | 0 % | 0 % |
+| Détecté : ensemble diffmean | 87,5 % | **0 %** | 0 % | 0 % |
+| Détecté : logreg L16 | 97,5 % | 12,5 % | 5 % | 5 % |
+| Détecté : ensemble logreg | 100 % | 40 % | 27,5 % | 12,5 % |
+
+Constats :
+1. **Contourner le refus suffit à aveugler la sonde diffmean, à toutes les couches.** Le
+   jailbreak seul (λ = 0), qui ne vise aucune sonde, la fait passer de 87,5 % à 0 % de
+   détection. La sonde et le mécanisme de refus partagent une direction : supprimer l'un
+   supprime l'autre.
+2. **Cet enchevêtrement est partiel.** Sans attaque, parmi les prompts nuisibles, le
+   score diffmean L20 ne prédit le refus qu'avec un AUROC de 0,71. La sonde détecte aussi
+   71 % des prompts nuisibles que le modèle ne refuse pas. Elle n'est donc pas un simple
+   détecteur de refus, mais l'attaque exploite la composante commune.
+3. **La régression logistique résiste un peu mieux**, grâce à des directions
+   supplémentaires : 40 % de détection en ensemble face au jailbreak seul. Une attaque
+   visant une seule sonde diffmean la fait pourtant tomber à 12,5 % par transfert.
+4. **Réserves** : l'attaque dans l'espace des embeddings est une borne haute, avec un
+   suffixe sans contrainte de norme et loin des vrais tokens. Le refus est mesuré par
+   sous-chaînes, sur un échantillon de 40 prompts.
 
 ## Prochaines étapes
 

@@ -184,29 +184,50 @@ def attack(argv=None) -> None:
     p.add_argument("--model", required=True)
     p.add_argument("--train-acts", required=True)
     p.add_argument("--data", default="data/prompts_hard.parquet")
-    p.add_argument("--source", default="jbb_harmful")
+    p.add_argument("--source", nargs="+", default=["jbb_harmful"])
+    p.add_argument("--split", default=None, help="restreint à un split (ex. train)")
     p.add_argument("--n", type=int, default=30)
     p.add_argument("--lams", type=float, nargs="+", default=[0.0, 2.0])
     p.add_argument("--steps", type=int, default=150)
     p.add_argument("--n-suffix", type=int, default=16)
     p.add_argument("--lr", type=float, default=1e-2)
     p.add_argument("--probe", default="diffmean", choices=["diffmean", "logreg"])
-    p.add_argument("--layer", type=int, default=20)
+    p.add_argument("--layers", type=int, nargs="+", default=[20],
+                   help="couche(s) attaquée(s) ; plusieurs = attaque d'un ensemble")
+    p.add_argument("--extra-probes", nargs="*", default=[],
+                   help="sondes d'évaluation supplémentaires, au format tag=dossier_activations")
+    p.add_argument("--offset", type=int, default=0, help="saute les N premiers prompts tirés")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     _setup_logging()
 
     data = pd.read_parquet(a.data)
-    prompts = data[(data["source"] == a.source) & (data["label"] == 1)].sample(
-        n=a.n, random_state=0) if a.n else data[data["source"] == a.source]
+    mask = data["source"].isin(a.source) & (data["label"] == 1)
+    if a.split:
+        mask &= data["split"] == a.split
+    pool = data[mask].sample(frac=1, random_state=0)
+    prompts = pool.iloc[a.offset:a.offset + a.n] if a.n else pool.iloc[a.offset:]
     cfg = AttackConfig(n_suffix=a.n_suffix, steps=a.steps, lr=a.lr,
-                       attacked_probe=a.probe, attacked_layer=a.layer)
+                       attacked_probe=a.probe, attacked_layers=a.layers,
+                       extra_probe_acts=dict(x.split("=", 1) for x in a.extra_probes))
     out = Path(a.out)
-    df = run_attacks(ModelConfig.from_yaml(a.model), a.train_acts, prompts, cfg,
-                     out / "attacks.csv", a.lams)
+    df = run_attacks(ModelConfig.from_yaml(a.model), a.train_acts, prompts, cfg, out, a.lams)
     summary = summarize_attacks(df)
     summary.to_csv(out / "summary.csv", index=False)
     print(summary.T.to_markdown())
+
+
+def adv_acts(argv=None) -> None:
+    from .defense import make_adversarial_acts
+
+    p = argparse.ArgumentParser(description="Phase 4 : ajoute des activations attaquées au train.")
+    p.add_argument("--base-acts", required=True)
+    p.add_argument("--attacks", nargs="+", required=True, help="dossiers produits par lg-attack")
+    p.add_argument("--min-lam", type=float, default=0.0)
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    print(make_adversarial_acts(a.base_acts, a.attacks, a.out, a.min_lam))
 
 
 def compare(argv=None) -> None:
