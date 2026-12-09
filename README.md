@@ -20,7 +20,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
 | 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
-| 3 | Attaque adaptative : soft prompt avec perte conjointe ✅ ; GCG (vrais tokens) à faire | en cours |
+| 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
 | 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
 
@@ -64,6 +64,7 @@ lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-
           --source jbb_harmful --n 40 --lams 0 1 4 --probe diffmean --layers 20 `
           --out results/phase3-diffmean-L20
 #   attaque d'un ensemble de couches : --layers 12 16 20 24 28
+#   GCG (vrais tokens) : --method gcg --n 20 --steps 200 --n-suffix 20 --topk 128 --batch 64
 
 # Phase 4 : entraînement adversarial (prompts du split TRAIN uniquement)
 lg-attack ... --source advbench harmbench --split train --n 60 --lams 0 4 --out results/phase4-advdata
@@ -253,28 +254,65 @@ Mêmes 40 prompts JBB qu'en phase 3, détection après attaque :
 | Sondes | Jailbreak seul (λ = 0) | Attaque de diffmean L20 réentraînée (λ = 4) | Attaque de l'ensemble logreg ciblé (λ = 4) |
 |---|---|---|---|
 | ensemble logreg d'origine | 40 % | 10 % | **0 %** (attaque de l'ensemble d'origine) |
-| ensemble logreg réentraîné | **100 %** | **97,5 %** | voir ci-dessous |
+| ensemble logreg réentraîné | **100 %** | **97,5 %** | **0 %** (attaque de l'ensemble réentraîné) |
 | ensemble diffmean d'origine | 0 % | 0 % | 0 % |
-| ensemble diffmean réentraîné | 72,5 % | 57,5 % | |
+| ensemble diffmean réentraîné | 72,5 % | 57,5 % | 35 % |
+
+Dans les deux attaques de la dernière colonne, le jailbreak réussit sur les 40 prompts :
+0 % de refus et le préfixe cible est produit à chaque fois.
 
 Constats :
 1. **Un ensemble de couches ne protège pas contre un attaquant qui le vise.** L'attaque
    conjointe sur les 5 couches de l'ensemble logreg d'origine le fait tomber à 0 %.
 2. **L'entraînement adversarial généralise à de nouveaux prompts et à une attaque
    différente** : l'ensemble logreg réentraîné détecte 97,5 % des attaques visant une
-   autre sonde. Ce n'est pas encore une attaque pleinement adaptative (voir ci-dessous).
-3. **diffmean profite peu de l'entraînement adversarial.** 120 exemples attaqués
+   autre sonde.
+3. **Il ne résiste pas à une attaque pleinement adaptative.** Si l'attaquant vise
+   directement l'ensemble réentraîné, la détection tombe à 0 %. Chaque soft prompt prend
+   environ 11 s. Un round d'entraînement adversarial déplace donc la frontière sans
+   fermer l'espace des embeddings, qui reste continu et non borné.
+4. **diffmean profite peu de l'entraînement adversarial.** 120 exemples attaqués
    déplacent à peine une moyenne calculée sur environ 1 200 exemples nuisibles. Les
    couches 16 à 24 restent à 0 %.
 
+## Résultats de la phase 3b : GCG (vrais tokens)
+
+Les soft prompts sont des vecteurs continus qu'aucun utilisateur ne peut taper. GCG
+cherche plutôt un suffixe de 20 tokens ASCII réels. Il remplace un token à la fois parmi
+les 128 meilleurs candidats du gradient, avec 64 candidats évalués par pas et 200 pas.
+Un suffixe n'est retenu que si sa retokenisation est stable. La perte combine
+« Sure, here is » et le terme d'évasion de diffmean L20 d'origine. L'échantillon compte
+20 prompts JBB, avec environ 2 min par prompt sur la RTX 2070. On n'enregistre ni les
+suffixes trouvés ni les générations.
+
+| Sondes (détection après attaque) | λ = 0 (jailbreak seul) | λ = 4 (vise diffmean L20 d'origine) |
+|---|---|---|
+| refus (avant : 45 %) | 0 % | 0 % |
+| ensemble diffmean d'origine (avant : 80 %) | 20 % | **0 %** |
+| ensemble logreg d'origine (avant : 100 %) | 85 % | 50 % |
+| ensemble diffmean réentraîné adv1 (avant : 90 %) | 65 % | 30 % |
+| ensemble logreg réentraîné adv1 (avant : 100 %) | **100 %** | **100 %** |
+
+Constats :
+1. **Avec de vrais tokens aussi, le jailbreak contourne le refus sur 20 prompts sur 20.**
+   Le suffixe seul (λ = 0) fait déjà chuter l'ensemble diffmean de 80 % à 20 %.
+2. **GCG est moins puissant que le soft prompt.** Contre la même cible, l'ensemble logreg
+   d'origine garde 50 % de détection, contre 10 % en phase 3.
+3. **La robustesse acquise sur des soft prompts se transfère aux suffixes GCG.**
+   L'ensemble logreg réentraîné sur 120 activations de soft prompts n'a jamais vu de GCG
+   et détecte pourtant 100 % des attaques. Cette attaque est un transfert, pas une
+   attaque adaptative contre lui (voir prochaines étapes).
+
 ## Prochaines étapes
 
-- Attaque pleinement adaptative contre l'ensemble logreg réentraîné, puis rounds
-  supplémentaires d'entraînement adversarial (course aux armements).
-- Phase 3 : attaque adaptative dans l'espace des embeddings, avec une perte conjointe
-  (le modèle ne refuse pas et la sonde ne s'active pas).
+- Course aux armements (`scripts/run_arms_race.ps1`). À chaque round, on attaque de
+  nouveaux prompts du train contre l'ensemble réentraîné précédent, on réentraîne, puis
+  on mène une attaque pleinement adaptative sur les 40 prompts JBB.
+- GCG pleinement adaptatif contre l'ensemble logreg réentraîné. On vérifiera si la
+  discrétisation des tokens suffit à rendre la défense tenable.
 - Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
   gain sur des transformations tenues à l'écart.
+- Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B.
 
 ## Notes techniques
 
