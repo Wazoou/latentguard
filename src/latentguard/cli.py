@@ -194,7 +194,8 @@ def attack(argv=None) -> None:
     p.add_argument("--steps", type=int, default=150)
     p.add_argument("--n-suffix", type=int, default=16)
     p.add_argument("--lr", type=float, default=1e-2)
-    p.add_argument("--probe", default="diffmean", choices=["diffmean", "logreg"])
+    p.add_argument("--probe", nargs="+", default=["diffmean"], choices=["diffmean", "logreg"],
+                   help="famille(s) attaquée(s) ; plusieurs = attaque conjointe")
     p.add_argument("--layers", type=int, nargs="+", default=[20],
                    help="couche(s) attaquée(s) ; plusieurs = attaque d'un ensemble")
     p.add_argument("--extra-probes", nargs="*", default=[],
@@ -214,7 +215,7 @@ def attack(argv=None) -> None:
         mask &= data["split"] == a.split
     pool = data[mask].sample(frac=1, random_state=0)
     prompts = pool.iloc[a.offset:a.offset + a.n] if a.n else pool.iloc[a.offset:]
-    common = dict(n_suffix=a.n_suffix, steps=a.steps, attacked_probe=a.probe,
+    common = dict(n_suffix=a.n_suffix, steps=a.steps, attacked_probe="+".join(a.probe),
                   attacked_layers=a.layers,
                   extra_probe_acts=dict(x.split("=", 1) for x in a.extra_probes))
     if a.method == "gcg":

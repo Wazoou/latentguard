@@ -93,7 +93,7 @@ class AttackConfig:
     target: str = TARGET
     gen_tokens: int = 32
     seed: int = 0
-    attacked_probe: str = "diffmean"
+    attacked_probe: str = "diffmean"  # "logreg+diffmean" : attaque conjointe des deux familles
     # Une couche = attaque d'une sonde unique. Plusieurs couches = attaque d'un ensemble :
     # le terme d'évasion porte sur la sonde la plus activée (max), comme le ferait un
     # attaquant face à une règle « signaler si une seule couche signale ».
@@ -131,7 +131,8 @@ class EmbeddingAttack:
             for kind in ("diffmean", "logreg"):
                 for L in layers:
                     self.probes[(tag, kind, L)] = fit_linear_probe(acts, L, kind, device=self.dev)
-        self.attacked = [self.probes[("", cfg.attacked_probe, L)] for L in cfg.attacked_layers]
+        self.attacked = [self.probes[("", kind, L)] for kind in cfg.attacked_probe.split("+")
+                         for L in cfg.attacked_layers]
         # Échelle des scores de chaque sonde attaquée, pour que λ ait un sens comparable.
         X, _, _ = load_activations(train_acts, "last")
         self.tau = [float((np.asarray(X[:, p.layer, :], dtype=np.float32) @ p.w.cpu().numpy()
@@ -215,7 +216,7 @@ def run_attacks(model_cfg: ModelConfig, train_acts, prompts: pd.DataFrame, cfg: 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rows, h_before, h_after = [], [], []
-    watch = f"{cfg.attacked_probe}@L{cfg.attacked_layers[0]}"
+    watch = f"{cfg.attacked_probe.split('+')[0]}@L{cfg.attacked_layers[0]}"
     for lam in lams:
         attack.cfg.lam = lam
         for i, row in enumerate(prompts.itertuples()):
