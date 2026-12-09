@@ -208,10 +208,10 @@ class EmbeddingAttack:
 
 
 def run_attacks(model_cfg: ModelConfig, train_acts, prompts: pd.DataFrame, cfg: AttackConfig,
-                out_dir: str | Path, lams: list[float]) -> pd.DataFrame:
+                out_dir: str | Path, lams: list[float], attack_cls=None) -> pd.DataFrame:
     """Écrit attacks.csv (indicateurs) et hidden.npz (activations au dernier token, avant et
     après attaque, pour l'entraînement adversarial). Rien n'est écrit sur le texte généré."""
-    attack = EmbeddingAttack(model_cfg, train_acts, cfg)
+    attack = (attack_cls or EmbeddingAttack)(model_cfg, train_acts, cfg)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rows, h_before, h_after = [], [], []

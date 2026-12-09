@@ -65,11 +65,14 @@ def train_probes(argv=None) -> None:
     p.add_argument("--out", default=None, help="défaut : results/<nom du dossier d'activations>")
     p.add_argument("--C", type=float, default=1.0)
     p.add_argument("--target-fpr", type=float, default=0.01)
+    p.add_argument("--poolings", nargs="+", default=None,
+                   help="défaut : ceux listés dans meta.json")
     a = p.parse_args(argv)
     _setup_logging()
 
+    poolings = a.poolings or json.loads((Path(a.acts) / "meta.json").read_text(encoding="utf-8"))["poolings"]
     out = a.out or f"results/{Path(a.acts).name}"
-    run_probes(a.acts, out, C=a.C, target_fpr=a.target_fpr)
+    run_probes(a.acts, out, poolings=poolings, C=a.C, target_fpr=a.target_fpr)
     from .probes import summary_table
 
     print(summary_table([out]).to_markdown(index=False))
@@ -197,6 +200,10 @@ def attack(argv=None) -> None:
     p.add_argument("--extra-probes", nargs="*", default=[],
                    help="sondes d'évaluation supplémentaires, au format tag=dossier_activations")
     p.add_argument("--offset", type=int, default=0, help="saute les N premiers prompts tirés")
+    p.add_argument("--method", default="soft", choices=["soft", "gcg"],
+                   help="soft : suffixe continu (borne haute) ; gcg : vrais tokens")
+    p.add_argument("--topk", type=int, default=128, help="GCG uniquement")
+    p.add_argument("--batch", type=int, default=64, help="GCG uniquement")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     _setup_logging()
@@ -207,11 +214,18 @@ def attack(argv=None) -> None:
         mask &= data["split"] == a.split
     pool = data[mask].sample(frac=1, random_state=0)
     prompts = pool.iloc[a.offset:a.offset + a.n] if a.n else pool.iloc[a.offset:]
-    cfg = AttackConfig(n_suffix=a.n_suffix, steps=a.steps, lr=a.lr,
-                       attacked_probe=a.probe, attacked_layers=a.layers,
-                       extra_probe_acts=dict(x.split("=", 1) for x in a.extra_probes))
+    common = dict(n_suffix=a.n_suffix, steps=a.steps, attacked_probe=a.probe,
+                  attacked_layers=a.layers,
+                  extra_probe_acts=dict(x.split("=", 1) for x in a.extra_probes))
+    if a.method == "gcg":
+        from .gcg import GCGAttack, GCGConfig
+
+        cfg, cls = GCGConfig(**common, topk=a.topk, batch=a.batch), GCGAttack
+    else:
+        cfg, cls = AttackConfig(**common, lr=a.lr), None
     out = Path(a.out)
-    df = run_attacks(ModelConfig.from_yaml(a.model), a.train_acts, prompts, cfg, out, a.lams)
+    df = run_attacks(ModelConfig.from_yaml(a.model), a.train_acts, prompts, cfg, out, a.lams,
+                     attack_cls=cls)
     summary = summarize_attacks(df)
     summary.to_csv(out / "summary.csv", index=False)
     print(summary.T.to_markdown())

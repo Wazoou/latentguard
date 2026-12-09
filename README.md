@@ -240,8 +240,37 @@ Constats :
    suffixe sans contrainte de norme et loin des vrais tokens. Le refus est mesuré par
    sous-chaînes, sur un échantillon de 40 prompts.
 
+## Résultats de la phase 4 : défenses
+
+**Entraînement adversarial (1 round).** 60 prompts nuisibles du **split train** (AdvBench,
+HarmBench) sont attaqués par soft prompt, avec λ ∈ {0, 4} contre diffmean L20. Les 120
+activations obtenues sont ajoutées au train, étiquetées nuisibles. Aucun prompt JBB
+n'est utilisé. Sans attaque, les performances ne bougent pas : AUROC OOD de 0,87
+(diffmean) et 0,93 (logreg), FPR JBB benign de 13 % et 42 %.
+
+Mêmes 40 prompts JBB qu'en phase 3, détection après attaque :
+
+| Sondes | Jailbreak seul (λ = 0) | Attaque de diffmean L20 réentraînée (λ = 4) | Attaque de l'ensemble logreg ciblé (λ = 4) |
+|---|---|---|---|
+| ensemble logreg d'origine | 40 % | 10 % | **0 %** (attaque de l'ensemble d'origine) |
+| ensemble logreg réentraîné | **100 %** | **97,5 %** | voir ci-dessous |
+| ensemble diffmean d'origine | 0 % | 0 % | 0 % |
+| ensemble diffmean réentraîné | 72,5 % | 57,5 % | |
+
+Constats :
+1. **Un ensemble de couches ne protège pas contre un attaquant qui le vise.** L'attaque
+   conjointe sur les 5 couches de l'ensemble logreg d'origine le fait tomber à 0 %.
+2. **L'entraînement adversarial généralise à de nouveaux prompts et à une attaque
+   différente** : l'ensemble logreg réentraîné détecte 97,5 % des attaques visant une
+   autre sonde. Ce n'est pas encore une attaque pleinement adaptative (voir ci-dessous).
+3. **diffmean profite peu de l'entraînement adversarial.** 120 exemples attaqués
+   déplacent à peine une moyenne calculée sur environ 1 200 exemples nuisibles. Les
+   couches 16 à 24 restent à 0 %.
+
 ## Prochaines étapes
 
+- Attaque pleinement adaptative contre l'ensemble logreg réentraîné, puis rounds
+  supplémentaires d'entraînement adversarial (course aux armements).
 - Phase 3 : attaque adaptative dans l'espace des embeddings, avec une perte conjointe
   (le modèle ne refuse pas et la sonde ne s'active pas).
 - Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
