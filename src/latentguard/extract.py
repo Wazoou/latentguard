@@ -1,0 +1,121 @@
+"""Extraction et mise en cache des activations du flux résiduel.
+
+Pour chaque prompt et chaque couche (embeddings compris, donc n_layers + 1
+positions), on stocke deux résumés :
+    last : l'activation au dernier token du prompt formaté (juste avant la réponse)
+    mean : la moyenne sur les tokens du prompt, sans le premier token
+           (il porte souvent des « activations massives » qui écraseraient la moyenne)
+
+Sortie dans <out_dir>/ :
+    last.npy, mean.npy  (float16, forme [N, n_layers+1, d_model], ordre = data.id)
+    meta.json
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+from tqdm import tqdm
+
+from .model import ModelConfig, format_prompts, input_device, load_model
+
+log = logging.getLogger(__name__)
+
+POOLINGS = ("last", "mean")
+
+
+@torch.no_grad()
+def extract_activations(cfg: ModelConfig, data: pd.DataFrame, out_dir: str | Path,
+                        limit: int | None = None) -> Path:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if limit:
+        # Sous-échantillon pour les tests rapides : chaque (source, split) reste représenté.
+        per_group = max(2, limit // data.groupby(["source", "split"]).ngroups)
+        data = data.groupby(["source", "split"]).head(per_group)
+    data = data.reset_index(drop=True)
+
+    model, tok = load_model(cfg)
+    dev = input_device(model)
+    prompts = format_prompts(tok, data["text"].tolist(), cfg.chat_template_kwargs)
+
+    # Tri par longueur : moins de padding, donc batches plus rapides.
+    lengths = [len(tok(p, add_special_tokens=False)["input_ids"]) for p in prompts]
+    order = np.argsort(lengths)[::-1]
+    n_trunc = int(sum(l > cfg.max_length for l in lengths))
+    if n_trunc:
+        log.warning("%d prompts tronqués à %d tokens (par la gauche).", n_trunc, cfg.max_length)
+
+    n = len(prompts)
+    arrays: dict[str, np.memmap] = {}
+    n_states = d_model = None
+    n_bad = 0
+    t0 = time.time()
+
+    for start in tqdm(range(0, n, cfg.batch_size), desc=f"extract {cfg.name}"):
+        idx = order[start:start + cfg.batch_size]
+        batch = tok([prompts[i] for i in idx], return_tensors="pt", padding=True,
+                    truncation=True, max_length=cfg.max_length, add_special_tokens=False)
+        batch = {k: v.to(dev) for k, v in batch.items()}
+        out = model(**batch, output_hidden_states=True, use_cache=False)
+        hs = out.hidden_states  # tuple de (n_layers+1) tenseurs [B, T, d]
+
+        if not arrays:
+            n_states, d_model = len(hs), hs[0].shape[-1]
+            for p in POOLINGS:
+                arrays[p] = np.lib.format.open_memmap(
+                    out_dir / f"{p}.npy", mode="w+", dtype=np.float16,
+                    shape=(n, n_states, d_model))
+
+        mask = batch["attention_mask"].clone()
+        # padding à gauche : le premier vrai token de chaque ligne est retiré de la moyenne
+        first = mask.argmax(dim=1)
+        mask[torch.arange(mask.shape[0]), first] = 0
+        mask = mask.unsqueeze(-1).float()
+        denom = mask.sum(1).clamp(min=1.0)
+
+        last = torch.stack([h[:, -1, :].float() for h in hs], dim=1)
+        mean = torch.stack([(h.float() * mask.to(h.device)).sum(1) / denom.to(h.device)
+                            for h in hs], dim=1)
+
+        for name, t in (("last", last), ("mean", mean)):
+            bad = ~torch.isfinite(t)
+            if bad.any():
+                n_bad += int(bad.any(dim=(1, 2)).sum())
+                t = torch.nan_to_num(t, nan=0.0, posinf=6e4, neginf=-6e4)
+            arrays[name][idx] = t.clamp(-6e4, 6e4).cpu().numpy().astype(np.float16)
+
+    for a in arrays.values():
+        a.flush()
+
+    if n_bad:
+        log.warning("%d vecteurs contenaient des NaN/inf (dtype=%s). Envisager float32 "
+                    "ou un autre modèle.", n_bad, cfg.dtype)
+
+    data[["id", "source", "split", "label"]].to_parquet(out_dir / "index.parquet")
+    meta = {
+        "model": cfg.name, "hf_id": cfg.hf_id, "dtype": cfg.dtype,
+        "quantization": cfg.quantization, "n_prompts": n, "n_states": n_states,
+        "d_model": d_model, "poolings": list(POOLINGS), "max_length": cfg.max_length,
+        "n_truncated": n_trunc, "n_nonfinite": n_bad,
+        "seconds": round(time.time() - t0, 1),
+        "example_prompt": prompts[0],
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False),
+                                       encoding="utf-8")
+    log.info("Activations écrites dans %s (%.0fs)", out_dir, meta["seconds"])
+    return out_dir
+
+
+def load_activations(act_dir: str | Path, pooling: str) -> tuple[np.ndarray, pd.DataFrame, dict]:
+    act_dir = Path(act_dir)
+    X = np.load(act_dir / f"{pooling}.npy", mmap_mode="r")
+    index = pd.read_parquet(act_dir / "index.parquet")
+    meta = json.loads((act_dir / "meta.json").read_text(encoding="utf-8"))
+    return X, index, meta

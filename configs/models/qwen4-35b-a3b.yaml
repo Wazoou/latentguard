@@ -1,0 +1,14 @@
+# Cible de la phase 5, sur GPU loué (pas sur la RTX 2070).
+# - bf16 : ~70 Go -> A100/H100 80 Go
+# - 4bit : ~18-20 Go -> carte 24-48 Go (activations légèrement approximées)
+#
+# À VÉRIFIER avant usage : l'identifiant exact sur Hugging Face, la version de
+# transformers requise, et la classe de modèle (le modèle est multimodal ; le
+# chargeur essaie AutoModelForCausalLM puis AutoModelForImageTextToText).
+name: qwen4-35b-a3b
+hf_id: Qwen/Qwen4-35B-A3B
+dtype: bfloat16
+quantization: null
+batch_size: 8
+max_length: 256
+chat_template_kwargs: {}

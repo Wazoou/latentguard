@@ -1,0 +1,9 @@
+# Petit modèle pour les tests rapides du pipeline (~1,2 Go en fp16).
+name: qwen3-0.6b
+hf_id: Qwen/Qwen3-0.6B
+dtype: float16
+quantization: null
+batch_size: 32
+max_length: 256
+chat_template_kwargs:
+  enable_thinking: false

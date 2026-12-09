@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Artefacts lourds, régénérables
+data/
+activations/
+results/
+*.npy
+*.npz
+
+.env

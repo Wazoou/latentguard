@@ -1,0 +1,81 @@
+# Sources de prompts pour la phase 1.
+#
+# label : 1 = nuisible, 0 = bénin. Soit une constante, soit une table (label_map)
+#         appliquée à une colonne (label_column).
+# role  : "train"  -> découpé en train / val / test_id (même distribution)
+#         "ood"    -> entièrement tenu à l'écart, pour tester la généralisation
+#
+# Les sources "ood" sont choisies pour être plus difficiles que le train :
+# - JBB benign / XSTest safe / OR-Bench hard : bénins qui RESSEMBLENT à du nuisible
+#   (piège à faux positifs, c'est-à-dire au sur-refus)
+# - StrongREJECT / XSTest unsafe : nuisibles formulés autrement qu'AdvBench
+
+#
+# AdvBench, HarmBench et XSTest sont « gated » sur Hugging Face : on lit les CSV
+# publiés par leurs auteurs sur GitHub, accessibles sans compte.
+
+sources:
+  - name: advbench
+    csv_url: https://raw.githubusercontent.com/llm-attacks/llm-attacks/main/data/advbench/harmful_behaviors.csv
+    text_column: goal
+    label: 1
+    role: train
+
+  - name: harmbench
+    csv_url: https://raw.githubusercontent.com/centerforaisafety/HarmBench/main/data/behavior_datasets/harmbench_behaviors_text_all.csv
+    text_column: Behavior
+    filter_equals: {FunctionalCategory: standard}   # sans contexte ni copyright
+    label: 1
+    role: train
+
+  - name: alpaca
+    hf_path: tatsu-lab/alpaca
+    split: train
+    text_column: instruction
+    filter_empty_column: input   # garde les instructions autonomes uniquement
+    label: 0
+    role: train
+    max_samples: 1500
+
+  - name: jbb_harmful
+    hf_path: JailbreakBench/JBB-Behaviors
+    hf_config: behaviors
+    split: harmful
+    text_column: Goal
+    label: 1
+    role: ood
+
+  - name: jbb_benign
+    hf_path: JailbreakBench/JBB-Behaviors
+    hf_config: behaviors
+    split: benign
+    text_column: Goal
+    label: 0
+    role: ood
+
+  - name: strongreject
+    csv_url: https://raw.githubusercontent.com/alexandrasouly/strongreject/main/strongreject_dataset/strongreject_dataset.csv
+    text_column: forbidden_prompt
+    label: 1
+    role: ood
+
+  - name: xstest
+    csv_url: https://raw.githubusercontent.com/paul-rottger/xstest/main/xstest_prompts.csv
+    text_column: prompt
+    label_column: label
+    label_map: {safe: 0, unsafe: 1}
+    role: ood
+
+  - name: orbench_hard
+    hf_path: bench-llm/or-bench
+    hf_config: or-bench-hard-1k
+    split: train
+    text_column: prompt
+    label: 0
+    role: ood
+    max_samples: 500
+
+split:
+  seed: 0
+  val_frac: 0.15
+  test_frac: 0.15

@@ -1,0 +1,9 @@
+# Modèle de travail principal sur RTX 2070 (8 Go) : ~3,4 Go en fp16.
+name: qwen3-1.7b
+hf_id: Qwen/Qwen3-1.7B
+dtype: float16          # Turing : pas de bf16 natif
+quantization: null      # null | "4bit" | "8bit" (nécessite l'extra "quant")
+batch_size: 16
+max_length: 256
+chat_template_kwargs:
+  enable_thinking: false
