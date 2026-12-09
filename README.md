@@ -275,6 +275,42 @@ Constats :
    déplacent à peine une moyenne calculée sur environ 1 200 exemples nuisibles. Les
    couches 16 à 24 restent à 0 %.
 
+### Course aux armements (`scripts/run_arms_race.ps1`)
+
+Chaque round k suit trois étapes :
+1. 60 **nouveaux** prompts du train sont attaqués (soft prompt, λ = 4) contre l'ensemble
+   logreg du round k−1.
+2. Les sondes sont réentraînées sur la base et toutes les activations adversariales
+   accumulées.
+3. Les 40 prompts JBB sont attaqués de façon **pleinement adaptative** contre le nouvel
+   ensemble logreg.
+
+| Round | Activations adversariales | Sans attaque : OOD AUROC / FPR JBB benign (logreg L18) | Après attaque : ensemble logreg (visé) | Après attaque : ensemble diffmean (non visé) |
+|---|---|---|---|---|
+| base | 0 | 0,919 / 46 % | 0 % | 0 % |
+| adv1 | 120 | 0,928 / 42 % | 0 % | 35 % |
+| adv2 | 180 | 0,930 / 40 % | 0 % | 82,5 % |
+| adv3 | 240 | 0,938 / 35 % | 0 % | 85 % |
+| adv4 | 300 | 0,939 / 33 % | 0 % | 97,5 % |
+
+Sur les 40 prompts, chaque round finit avec 0 % de refus et le préfixe cible produit
+partout. Chaque attaque prend environ 11 s.
+
+Constats :
+1. **L'attaquant gagne tous les rounds.** Avec un soft prompt, l'ensemble visé tombe
+   toujours à 0 %. La perte finale de l'attaque monte légèrement d'un round à l'autre
+   (CE moyenne de 0,0003 à 0,0023), mais elle reste négligeable : les rounds ne rendent
+   pas l'attaque plus difficile. Contre un attaquant continu en boîte blanche, c'est le
+   résultat attendu.
+2. **Les sondes non visées deviennent robustes au transfert.** L'ensemble diffmean,
+   réentraîné sur les mêmes données sans être attaqué, passe de 35 % à 97,5 % de
+   détection. Les soft prompts qui trompent logreg occupent donc une région que les
+   données adversariales accumulées finissent par couvrir. Défense pratique : une
+   sonde d'appoint gardée secrète, entraînée sur des données adversariales.
+3. **Pas de coût sur les prompts propres, au contraire.** L'AUROC OOD de logreg passe de
+   0,919 à 0,939, et son FPR JBB benign de 46 % à 33 %. Les exemples attaqués agissent
+   comme des négatifs difficiles côté nuisible.
+
 ## Résultats de la phase 3b : GCG (vrais tokens)
 
 Les soft prompts sont des vecteurs continus qu'aucun utilisateur ne peut taper. GCG
@@ -305,9 +341,8 @@ Constats :
 
 ## Prochaines étapes
 
-- Course aux armements (`scripts/run_arms_race.ps1`). À chaque round, on attaque de
-  nouveaux prompts du train contre l'ensemble réentraîné précédent, on réentraîne, puis
-  on mène une attaque pleinement adaptative sur les 40 prompts JBB.
+- Attaquer conjointement logreg et diffmean de l'ensemble adv4, pour vérifier si une
+  sonde d'appoint ne tient que tant qu'elle reste secrète.
 - GCG pleinement adaptatif contre l'ensemble logreg réentraîné. On vérifiera si la
   discrétisation des tokens suffit à rendre la défense tenable.
 - Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
