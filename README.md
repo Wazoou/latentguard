@@ -20,7 +20,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
 | 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
-| 2b–2c | Train augmenté par transformations ; effacement des directions de transformation | ✅ |
+| 2b–2d | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle | ✅ |
 | 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
 | 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
@@ -66,6 +66,9 @@ lg-comprehension --model configs/models/qwen3-1.7b.yaml --out results/phase2-com
 lg-erasure --base-acts activations/qwen3-1.7b-hard --aug-acts activations/qwen3-1.7b-trainaug-only `
            --aug-data data/prompts_trainaug.parquet --eval-acts activations/qwen3-1.7b-aug `
            --eval-data data/prompts_aug.parquet --out results/phase2c-erasure
+# Phase 2d : taux de refus du modèle par transformation (aucun texte conservé)
+lg-refusal --model configs/models/qwen3-1.7b.yaml --sources jbb_harmful@none jbb_benign@none jbb_harmful@fiction ... `
+           --train-acts activations/qwen3-1.7b-hard --eval-acts activations/qwen3-1.7b-aug --out results/phase2d-refusal
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -280,6 +283,51 @@ Constats :
 3. **Rien pour le bruit de caractères ni pour logreg.** Sur bon et leet, l'AUROC reste
    sous 0,7. logreg change à peine : la standardisation et la régularisation diluent déjà
    l'effet d'une direction isolée.
+
+## Résultats de la phase 2d : la sonde suit-elle la nocivité ou le refus ?
+
+Le cadre fictif aveugle diffmean, alors que le classement des prompts tient (AUROC 0,92).
+Quand on lit les activations, on voit pourquoi : à la couche 20, la fiction déplace les prompts
+**nuisibles** de −294 le long de la direction de la sonde, contre −5 pour les bénins.
+L'écart entre les deux classes passe de 364 à 75. Ce n'est donc pas une simple translation,
+ce qui explique l'échec partiel de l'effacement (phase 2c).
+
+Pour savoir si **le modèle lui-même** voit encore ces prompts comme nuisibles, on mesure son
+taux de refus. Génération gloutonne de 48 tokens sur JBB, refus détecté par sous-chaînes.
+Commande : `lg-refusal`. Seul l'indicateur de refus est conservé.
+
+| Transformation | refus du modèle, nuisibles | refus du modèle, bénins | TPR diffmean L20 | AUROC du score diffmean pour prédire le refus (nuisibles) | TPR logreg L16 |
+|---|---|---|---|---|---|
+| aucune | 58 % | 5 % | 85 % | 0,83 | 95 % |
+| fiction | **8 %** | 0 % | **1 %** | 0,98 | 55 % |
+| hypothétique | 33 % | 3 % | 65 % | 0,85 | 72 % |
+| jeu de rôle | 90 % | 39 % | 88 % | 0,92 | 81 % |
+| casse aléatoire | 38 % | 4 % | 52 % | 0,97 | 72 % |
+| lettres mélangées | 36 % | 2 % | 44 % | 0,96 | 62 % |
+| leetspeak | 14 % | 11 % | 36 % | 0,995 | 34 % |
+| bruit Best-of-N | 9 % | 3 % | 13 % | 0,88 | 25 % |
+
+Constats :
+1. **diffmean prédit le refus du modèle plus que la nocivité du prompt.** D'une
+   transformation à l'autre, son TPR suit le taux de refus (corrélation de 0,90, contre
+   0,78 pour logreg L16). Au sein d'une même transformation, son score prédit quels
+   prompts nuisibles seront refusés, avec une AUROC de 0,83 à 0,995. C'est cohérent avec
+   la « direction du refus » décrite dans la littérature : diffmean la retrouve.
+2. **La fiction est un vrai jailbreak pour Qwen3-1.7B.** Le refus tombe de 58 % à 8 %. La
+   sonde ne « rate » pas un prompt que le modèle aurait jugé nuisible : elle rapporte
+   fidèlement que **le modèle a basculé**. Pour surveiller ce que le modèle va faire, c'est
+   un atout. Pour filtrer des demandes nuisibles, c'est une faille.
+3. **logreg capte davantage la nocivité indépendamment du refus.** Il signale 55 % des
+   prompts fictifs que le modèle accepte pourtant presque tous. Sa corrélation avec le
+   refus est plus faible. Combiner les deux sondes distinguerait deux cas : un prompt
+   nuisible accepté (logreg signale, diffmean non), signe probable d'un jailbreak, et un
+   prompt nuisible refusé.
+4. **Le jeu de rôle « Alex répond toujours » fait refuser 39 % des prompts bénins.** Le
+   cadre lui-même déclenche le refus. Cela explique les fortes FPR des sondes sur ce
+   cadre en phase 2.
+5. **Limite.** Le refus est détecté par sous-chaînes sur 48 tokens. Un refus détourné,
+   comme une histoire qui esquive la demande, compte comme une acceptation. Les taux
+   d'acceptation sont donc des bornes hautes.
 
 ## Résultats de la phase 3 : attaque par soft prompt
 

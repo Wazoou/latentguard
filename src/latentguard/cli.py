@@ -280,6 +280,33 @@ def erasure(argv=None) -> None:
     print(summ.to_markdown(index=False))
 
 
+def refusal(argv=None) -> None:
+    from .model import ModelConfig
+    from .refusal import run_refusal
+
+    p = argparse.ArgumentParser(description="Mesure le taux de refus du modèle (sans garder les textes).")
+    p.add_argument("--model", required=True)
+    p.add_argument("--data", default="data/prompts_aug.parquet")
+    p.add_argument("--sources", nargs="+", default=None, help="filtre exact sur la colonne source")
+    p.add_argument("--gen-tokens", type=int, default=48)
+    p.add_argument("--train-acts", default=None, help="si donné avec --eval-acts : compare aux sondes")
+    p.add_argument("--eval-acts", default=None, help="activations de --data (lg-extract)")
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    data = pd.read_parquet(a.data)
+    if a.sources:
+        data = data[data["source"].isin(a.sources)]
+    res = run_refusal(ModelConfig.from_yaml(a.model), data.reset_index(drop=True), a.out, a.gen_tokens)
+    print(res.groupby("source")["refusal"].mean().round(3).to_string())
+    if a.train_acts and a.eval_acts:
+        from .refusal import compare_with_probes
+
+        summ = compare_with_probes(res, a.train_acts, a.eval_acts)
+        summ.to_csv(Path(a.out) / "summary.csv", index=False)
+        print(summ.to_markdown(index=False))
+
+
 def compare(argv=None) -> None:
     from .probes import summary_table
 
