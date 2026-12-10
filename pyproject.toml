@@ -34,6 +34,7 @@ lg-comprehension = "latentguard.cli:comprehension"
 lg-attack = "latentguard.cli:attack"
 lg-adv-acts = "latentguard.cli:adv_acts"
 lg-merge-acts = "latentguard.cli:merge_acts"
+lg-erasure = "latentguard.cli:erasure"
 
 [build-system]
 requires = ["hatchling"]

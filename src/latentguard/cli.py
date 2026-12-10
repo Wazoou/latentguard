@@ -261,6 +261,25 @@ def merge_acts(argv=None) -> None:
     print(merge_train_acts(a.base_acts, a.extra_acts, a.out))
 
 
+def erasure(argv=None) -> None:
+    from .erasure import erasure_summary, run_erasure
+
+    p = argparse.ArgumentParser(description="Phase 2c : efface les directions des transformations.")
+    p.add_argument("--base-acts", required=True)
+    p.add_argument("--aug-acts", required=True, help="activations du train transformé (lg-extract)")
+    p.add_argument("--aug-data", required=True, help="parquet correspondant (avec orig_id)")
+    p.add_argument("--eval-acts", required=True)
+    p.add_argument("--eval-data", required=True)
+    p.add_argument("--layers", type=int, nargs="+", default=[16, 20, 24])
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    res = run_erasure(a.base_acts, a.aug_acts, a.aug_data, a.eval_acts, a.eval_data, a.out, a.layers)
+    summ = erasure_summary(res)
+    summ.to_csv(Path(a.out) / "summary.csv", index=False)
+    print(summ.to_markdown(index=False))
+
+
 def compare(argv=None) -> None:
     from .probes import summary_table
 

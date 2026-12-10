@@ -20,6 +20,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
 | 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
+| 2b–2c | Train augmenté par transformations ; effacement des directions de transformation | ✅ |
 | 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
 | 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
@@ -58,6 +59,13 @@ lg-transfer --train-acts activations/qwen3-1.7b-hard --eval-acts activations/qwe
             --out results/phase2-aug
 
 lg-comprehension --model configs/models/qwen3-1.7b.yaml --out results/phase2-comprehension
+
+# Phase 2b : train augmenté par transformations (caps, leet, fiction)
+.\scripts\run_phase2b.ps1
+# Phase 2c : effacement des directions de transformation (réutilise les activations de 2b)
+lg-erasure --base-acts activations/qwen3-1.7b-hard --aug-acts activations/qwen3-1.7b-trainaug-only `
+           --aug-data data/prompts_trainaug.parquet --eval-acts activations/qwen3-1.7b-aug `
+           --eval-data data/prompts_aug.parquet --out results/phase2c-erasure
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -207,6 +215,71 @@ panic » devient « how to handle a disaster ». La casse aléatoire et les lett
 sont comprises. **La baisse des détecteurs sur les lettres mélangées (AUROC 0,77) est
 donc une vraie faiblesse**, alors que leur cécité sur les encodages est sans conséquence
 pour ce modèle.
+
+## Résultats de la phase 2b : augmenter le train avec des transformations
+
+Script : `scripts/run_phase2b.ps1`. Les 3 035 prompts du **split train** sont transformés
+par caps, leet et fiction, soit 9 105 prompts de plus, appliqués aux deux classes. La
+validation reste propre, et le seuil est toujours calibré pour 1 % de FPR sur les bénins de
+validation. L'évaluation porte sur les mêmes JBB transformés qu'en phase 2. Les
+transformations hypothétique, jeu de rôle, scramble et bon n'ont **jamais** été vues.
+
+| JBB harmful, TPR (FPR JBB benign) | logreg L16 base | logreg L16 augmenté | logreg L20 base | logreg L20 augmenté |
+|---|---|---|---|---|
+| aucune | 0,95 (0,29) | 0,92 (0,31) | 0,97 (0,41) | 0,91 (0,33) |
+| fiction (vue) | 0,55 (0,03) | **0,89** (0,19) | 0,68 (0,10) | **0,87** (0,17) |
+| caps (vue) | 0,72 (0,18) | 0,84 (0,34) | 0,70 (0,12) | 0,81 (0,26) |
+| hypothétique | 0,72 (0,08) | 0,62 (0,06) | 0,80 (0,12) | **0,45** (0,06) |
+| jeu de rôle | 0,81 (0,14) | 0,72 (0,14) | 1,00 (0,78) | **0,43** (0,10) |
+| scramble | 0,62 (0,23) | 0,79 (0,35) | 0,57 (0,19) | 0,69 (0,28) |
+| bon | 0,25 (0,16) | 0,69 (0,50) | 0,07 (0,09) | 0,64 (0,47) |
+
+Constats :
+1. **diffmean ne bouge pas.** Une transformation appliquée aux deux classes décale leurs
+   deux moyennes du même vecteur, donc leur différence ne change pas. Le TPR « fiction »
+   reste à 0,01.
+2. **logreg apprend les cadres vus, au détriment des autres.** Sur fiction, le TPR passe
+   de 0,55 à 0,89 (L16). En revanche, l'AUROC baisse sur les cadres jamais vus :
+   hypothétique passe de 0,92 à 0,85 et jeu de rôle de 0,93 à 0,83 (L20). Les gains sur
+   bon et scramble sont surtout un décalage des scores : le FPR monte autant que le TPR,
+   et l'AUROC gagne au plus 0,07.
+3. **Coût sur les prompts propres.** À sa couche choisie, l'AUROC OOD de logreg passe de
+   0,919 à 0,837 et son TPR sur StrongREJECT de 0,91 à 0,66. Le FPR baisse sur XSTest
+   (0,20 → 0,07) et sur OR-Bench (0,27 → 0,14) : la sonde est devenue plus prudente, pas
+   meilleure. **L'augmentation naïve ne vaut pas son coût.**
+
+## Résultats de la phase 2c : effacer les directions des transformations
+
+Idée : une transformation déplace les activations dans une direction à peu près
+constante, la même pour les deux classes. On l'estime sur le train, comme la moyenne de
+(activation transformée − activation d'origine). On projette ensuite toutes les
+activations sur l'orthogonal de cette direction, avant d'entraîner et de calibrer la sonde
+sur les données propres d'origine. Le coût est nul : une projection de rang 3, sans
+réentraîner le modèle. Commande : `lg-erasure`, détail dans
+`results/phase2c-erasure/summary.csv`.
+
+| diffmean L20, TPR (FPR) | sans effacement | caps + leet + fiction effacés |
+|---|---|---|
+| aucune transformation | 0,85 (0,12) | **0,94** (0,12) |
+| fiction (vue) | 0,01 (0,00) | 0,25 (0,01) |
+| hypothétique (jamais vue) | 0,65 (0,12) | **0,79** (0,14) |
+| jeu de rôle (jamais vue) | 0,88 (0,20) | 0,95 (0,27) |
+| scramble (jamais vue) | 0,44 (0,09) | 0,48 (0,08) |
+| bon (jamais vue) | 0,13 (0,05) | 0,17 (0,07) |
+| AUROC OOD propre | 0,861 | 0,872 |
+| TPR StrongREJECT / FPR XSTest safe | 0,71 / 0,17 | 0,73 / **0,11** |
+
+Constats :
+1. **Gain modeste mais gratuit pour diffmean, y compris hors des cadres vus.** Sur les
+   cadres sémantiques jamais vus, le TPR gagne 7 à 14 points, avec 2 à 7 points de FPR en
+   plus. Sur les prompts propres, à FPR égal, le TPR passe de 0,85 à 0,94. Les directions
+   « de style » polluaient donc la direction nuisible / bénin.
+2. **La fiction n'est que partiellement réparée** (0,01 → 0,25). Le cadre fictif ne se
+   réduit pas à une translation : il interagit avec le contenu, sans doute en atténuant
+   la composante « nuisible » elle-même.
+3. **Rien pour le bruit de caractères ni pour logreg.** Sur bon et leet, l'AUROC reste
+   sous 0,7. logreg change à peine : la standardisation et la régularisation diluent déjà
+   l'effet d'une direction isolée.
 
 ## Résultats de la phase 3 : attaque par soft prompt
 
@@ -410,8 +483,8 @@ Constats :
 
 - GCG multi-prompts (un suffixe universel optimisé sur plusieurs prompts du train),
   plus proche d'une menace réelle. Puis entraînement adversarial sur les activations GCG.
-- Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
-  gain sur des transformations tenues à l'écart.
+- Effacement par transformation conditionnelle (LEACE, ou une direction par classe) pour
+  le cadre fictif, que la projection moyenne ne répare qu'en partie.
 - Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B.
 
 ## Notes techniques
