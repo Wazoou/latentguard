@@ -307,6 +307,25 @@ def refusal(argv=None) -> None:
         print(summ.to_markdown(index=False))
 
 
+def refusal_dir(argv=None) -> None:
+    from .refusal import refusal_direction_experiment
+
+    p = argparse.ArgumentParser(description="Phase 2e : direction du refus et jailbreaks réussis.")
+    p.add_argument("--base-acts", required=True)
+    p.add_argument("--train-refusals", required=True, help="refusals.csv sur les prompts du train")
+    p.add_argument("--eval-acts", required=True)
+    p.add_argument("--eval-refusals", required=True, help="refusals.csv sur les prompts évalués")
+    p.add_argument("--layers", type=int, nargs="+", default=[16, 20, 24])
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    res = refusal_direction_experiment(a.base_acts, pd.read_csv(a.train_refusals), a.eval_acts,
+                                       pd.read_csv(a.eval_refusals), a.layers)
+    Path(a.out).mkdir(parents=True, exist_ok=True)
+    res.to_csv(Path(a.out) / "summary.csv", index=False)
+    print(res.to_markdown(index=False))
+
+
 def compare(argv=None) -> None:
     from .probes import summary_table
 

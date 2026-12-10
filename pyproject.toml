@@ -36,6 +36,7 @@ lg-adv-acts = "latentguard.cli:adv_acts"
 lg-merge-acts = "latentguard.cli:merge_acts"
 lg-erasure = "latentguard.cli:erasure"
 lg-refusal = "latentguard.cli:refusal"
+lg-refusal-dir = "latentguard.cli:refusal_dir"
 
 [build-system]
 requires = ["hatchling"]

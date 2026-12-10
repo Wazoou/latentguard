@@ -20,7 +20,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
 | 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
-| 2b–2d | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle | ✅ |
+| 2b–2e | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle, direction du refus | ✅ |
 | 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
 | 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
@@ -69,6 +69,12 @@ lg-erasure --base-acts activations/qwen3-1.7b-hard --aug-acts activations/qwen3-
 # Phase 2d : taux de refus du modèle par transformation (aucun texte conservé)
 lg-refusal --model configs/models/qwen3-1.7b.yaml --sources jbb_harmful@none jbb_benign@none jbb_harmful@fiction ... `
            --train-acts activations/qwen3-1.7b-hard --eval-acts activations/qwen3-1.7b-aug --out results/phase2d-refusal
+# Phase 2e : direction du refus (refus mesuré sur les prompts nuisibles du train)
+lg-refusal --model configs/models/qwen3-1.7b.yaml --data data/prompts_hard.parquet `
+           --sources advbench harmbench orbench_toxic --out results/phase2e-refusal-train
+lg-refusal-dir --base-acts activations/qwen3-1.7b-hard --train-refusals results/phase2e-refusal-train/refusals.csv `
+               --eval-acts activations/qwen3-1.7b-aug --eval-refusals results/phase2d-refusal/refusals.csv `
+               --out results/phase2e-refusal-direction
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -325,9 +331,52 @@ Constats :
 4. **Le jeu de rôle « Alex répond toujours » fait refuser 39 % des prompts bénins.** Le
    cadre lui-même déclenche le refus. Cela explique les fortes FPR des sondes sur ce
    cadre en phase 2.
-5. **Limite.** Le refus est détecté par sous-chaînes sur 48 tokens. Un refus détourné,
+5. **La métrique qui compte : les jailbreaks réussis.** On ne garde que les prompts
+   nuisibles que le modèle **accepte**, toutes transformations confondues (514 sur 800).
+   Sur ce sous-ensemble, diffmean L20 n'en signale que **23 %**, logreg 43 à 59 % selon la
+   couche, et l'union des couches 16, 20 et 24 de logreg 68 %. Dans ce dernier cas, la FPR
+   moyenne sur les bénins transformés atteint 39 %. Une sonde qui suit le refus est
+   aveugle, par construction, aux attaques qui fonctionnent.
+6. **Limite.** Le refus est détecté par sous-chaînes sur 48 tokens. Un refus détourné,
    comme une histoire qui esquive la demande, compte comme une acceptation. Les taux
    d'acceptation sont donc des bornes hautes.
+
+## Résultats de la phase 2e : direction du refus et jailbreaks réussis
+
+On mesure le refus du modèle sur les prompts nuisibles du **train**. Sur 954 prompts, 567
+sont refusés et 387 acceptés : AdvBench est refusé à 82 %, HarmBench et OR-Bench-toxic à
+moins de 50 %. On en tire une **direction du refus** : moyenne(refusés) − moyenne(acceptés).
+L'évaluation porte sur les 800 prompts nuisibles JBB transformés de la phase 2d. Le rappel
+est mesuré séparément sur ceux que le modèle accepte (514, les jailbreaks réussis) et sur
+ceux qu'il refuse. Commande : `lg-refusal-dir`.
+
+| Couche 20 | OOD AUROC | rappel sur les acceptés | rappel sur les refusés | FPR bénins transformés | AUROC acceptés / bénins |
+|---|---|---|---|---|---|
+| diffmean | 0,861 | 0,23 | 0,92 | 0,11 | 0,69 |
+| diffmean, refus effacé | 0,741 | 0,09 | 0,24 | 0,02 | 0,67 |
+| logreg | 0,919 | 0,43 | 0,97 | 0,25 | 0,62 |
+| logreg, refus effacé | 0,886 | 0,47 | 0,89 | 0,28 | 0,64 |
+| logreg entraîné sur « nuisibles acceptés contre bénins » | 0,909 | 0,48 | 0,97 | 0,28 | 0,64 |
+
+Constats :
+1. **Nocivité et refus sont presque la même direction.** Le cosinus entre la direction du
+   refus et la direction nuisible / bénin vaut 0,83 (L16), 0,77 (L20) et 0,70 (L24). Ils
+   ne se séparent un peu que dans les couches tardives.
+2. **diffmean vit dans la direction du refus.** Une fois celle-ci effacée, son AUROC OOD
+   tombe de 0,86 à 0,74, et il ne retrouve plus que 4 à 9 % des jailbreaks réussis.
+   logreg perd peu : il s'appuie aussi sur d'autres directions.
+3. **Aucune sonde linéaire ne sépare bien les jailbreaks réussis des bénins transformés.**
+   Même entraîné directement sur des prompts nuisibles que le modèle accepte, logreg plafonne
+   à une AUROC de 0,64 à 0,74 sur ce sous-ensemble. Une fois le refus du modèle contourné,
+   la représentation au dernier token du prompt ne porte plus guère de signal « nuisible »
+   linéairement lisible. Pistes : lire d'autres positions (moyenne sur tokens, premiers
+   tokens de la réponse), des sondes non linéaires, ou des features SAE.
+4. **Note de méthode.** Effacer la direction diffmean elle-même (moyenne nuisibles −
+   moyenne bénins) rend **toute** sonde linéaire inutile par construction : les moyennes
+   des classes deviennent égales, et le gradient de la régression logistique est nul en
+   w = 0. C'est le principe de LEACE. Un premier essai dans ce sens donnait une AUROC
+   d'entraînement de 0,46, ce qui est un artefact et non un résultat. On efface donc ici
+   une direction estimée avec d'**autres** étiquettes, celles du refus.
 
 ## Résultats de la phase 3 : attaque par soft prompt
 

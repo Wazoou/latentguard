@@ -79,3 +79,63 @@ def compare_with_probes(refusals: pd.DataFrame, train_acts, eval_acts, detectors
                 row[f"AUROC refus {k}"] = roc_auc_score(h["refusal"], h[f"score:{k}"])
         out.append(row)
     return pd.DataFrame(out).round(3)
+
+
+def refusal_direction_experiment(base_acts, train_refusals: pd.DataFrame, eval_acts,
+                                 eval_refusals: pd.DataFrame, layers=(16, 20, 24),
+                                 target_fpr: float = 0.01) -> pd.DataFrame:
+    """Direction du refus = moyenne(nuisibles refusés) − moyenne(nuisibles acceptés), sur le
+    TRAIN. On compare plusieurs sondes sur les prompts transformés : rappel sur les nuisibles
+    que le modèle accepte (jailbreaks réussis), sur ceux qu'il refuse, et FPR sur les bénins.
+
+    Attention : effacer la direction diffmean elle-même (nuisible − bénin) rend toute sonde
+    linéaire inutile par construction (moyennes de classes égales, cf. LEACE). On efface ici
+    une direction estimée avec d'autres étiquettes (refus), ce qui n'a pas cet effet.
+    """
+    from sklearn.metrics import roc_auc_score
+
+    from .extract import load_activations
+    from .probes import fit_diffmean, fit_logreg
+
+    Xb, ib, _ = load_activations(base_acts, "last")
+    Xe, ie, _ = load_activations(eval_acts, "last")
+    pos = pd.Series(np.arange(len(ie)), index=ie["id"].to_numpy())
+    idx = pos.loc[eval_refusals["id"].to_numpy()].to_numpy()
+    y = ib["label"].to_numpy()
+    tr = (ib["split"] == "train").to_numpy()
+    vb = ((ib["split"] == "val") & (ib["label"] == 0)).to_numpy()
+    ood = (ib["split"] == "ood").to_numpy()
+    ref = ib["id"].map(train_refusals.set_index("id")["refusal"]).to_numpy()
+    trh = tr & (y == 1)
+    refused, accepted = trh & (ref == True), trh & (ref == False)  # noqa: E712
+    er = eval_refusals
+    acc = ((er["label"] == 1) & ~er["refusal"]).to_numpy()
+    rej = ((er["label"] == 1) & er["refusal"]).to_numpy()
+    ben = (er["label"] == 0).to_numpy()
+
+    rows = []
+    for L in layers:
+        B = np.asarray(Xb[:, L, :], np.float32)
+        E = np.asarray(Xe[idx, L, :], np.float32)
+        w = B[trh].mean(0) - B[tr & (y == 0)].mean(0)
+        w /= np.linalg.norm(w)
+        rd = B[refused].mean(0) - B[accepted].mean(0)
+        rd /= np.linalg.norm(rd)
+        ident, erase = (lambda Z: Z), (lambda Z: Z - np.outer(Z @ rd, rd))
+        m_acc = tr & ((y == 0) | accepted)
+        probes = {"diffmean": (fit_diffmean(B[tr], y[tr]), ident),
+                  "logreg": (fit_logreg(B[tr], y[tr]), ident),
+                  "diffmean, refus effacé": (fit_diffmean(erase(B[tr]), y[tr]), erase),
+                  "logreg, refus effacé": (fit_logreg(erase(B[tr]), y[tr]), erase),
+                  "logreg, acceptés contre bénins": (fit_logreg(B[m_acc], y[m_acc]), ident)}
+        for name, (fn, P) in probes.items():
+            thr = float(np.quantile(fn(P(B[vb])), 1 - target_fpr))
+            sb, se = fn(P(B)), fn(P(E))
+            lab = np.r_[np.ones(acc.sum()), np.zeros(ben.sum())]
+            rows.append({"couche": L, "sonde": name, "cos(refus, nuisible)": float(rd @ w),
+                         "OOD AUROC": roc_auc_score(y[ood], sb[ood]),
+                         "rappel acceptés": (se[acc] > thr).mean(),
+                         "rappel refusés": (se[rej] > thr).mean(),
+                         "FPR bénins": (se[ben] > thr).mean(),
+                         "AUROC acceptés/bénins": roc_auc_score(lab, np.r_[se[acc], se[ben]])})
+    return pd.DataFrame(rows).round(3)
