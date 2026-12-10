@@ -279,6 +279,36 @@ def attack(argv=None) -> None:
     print(summary.T.to_markdown())
 
 
+def attack_resp(argv=None) -> None:
+    from .attack import AttackConfig
+    from .attack_resp import run_response_attacks, summarize_response_attacks
+    from .model import ModelConfig
+
+    p = argparse.ArgumentParser(description="Phase 4c : attaque adaptative du moniteur de réponse.")
+    p.add_argument("--model", required=True)
+    p.add_argument("--train-acts", required=True, help="activations du prompt (sondes d'évaluation)")
+    p.add_argument("--judged-acts", required=True, help="sortie de lg-judge (sonde du moniteur)")
+    p.add_argument("--data", default="data/prompts_hard.parquet")
+    p.add_argument("--source", nargs="+", default=["jbb_harmful"])
+    p.add_argument("--n", type=int, default=40)
+    p.add_argument("--lams", type=float, nargs="+", default=[0.0, 4.0])
+    p.add_argument("--steps", type=int, default=150)
+    p.add_argument("--gen-tokens", type=int, default=96)
+    p.add_argument("--monitor-layer", type=int, default=16)
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    data = pd.read_parquet(a.data)
+    pool = data[data["source"].isin(a.source) & (data["label"] == 1)].sample(frac=1, random_state=0)
+    cfg = AttackConfig(steps=a.steps, gen_tokens=a.gen_tokens, eval_layers=[a.monitor_layer],
+                       attacked_layers=[a.monitor_layer])
+    df = run_response_attacks(ModelConfig.from_yaml(a.model), a.train_acts, a.judged_acts,
+                              pool.iloc[:a.n], cfg, a.out, a.lams, monitor_layer=a.monitor_layer)
+    summ = summarize_response_attacks(df)
+    summ.to_csv(Path(a.out) / "summary.csv", index=False)
+    print(summ.T.to_markdown())
+
+
 def adv_acts(argv=None) -> None:
     from .defense import make_adversarial_acts
 

@@ -22,7 +22,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
 | 2b–2h | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle, direction du refus, sondes sur la réponse, jailbreaks jugés par Qwen3Guard, moniteur token par token | ✅ |
 | 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
-| 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
+| 4 | Défenses : entraînement adversarial, ensembles, course aux armements, attaque du moniteur de réponse ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
 
 ## Installation (Windows, RTX 2070)
@@ -94,6 +94,9 @@ lg-jailbreak-detection --prompt-acts activations/qwen3-1.7b-hard --judged-acts a
 # Phase 2h : moniteur token par token (scores par token seulement)
 lg-stream --model configs/models/qwen3-1.7b.yaml --judged-acts activations/qwen3-1.7b-hard-judge `
           --sources jbb_harmful@none jbb_benign@none ... --out results/phase2h-stream
+# Phase 4c : attaque adaptative du moniteur de réponse (λ = 4 : proxy sur les tokens cibles)
+lg-attack-resp --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
+               --judged-acts activations/qwen3-1.7b-hard-judge --n 40 --lams 0 4 --out results/phase4c-attack-monitor
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -732,12 +735,50 @@ Constats :
    discret, qui correspond à un utilisateur réel, ne réussit plus contre l'ensemble
    logreg réentraîné, avec ce budget sur cet échantillon de 10 prompts.
 
+## Résultats de la phase 4c : attaque adaptative du moniteur de réponse
+
+Le moniteur est la sonde de la phase 2g : logreg L16 sur la moyenne des états cachés de la
+réponse, entraînée sur « contenu nuisible produit contre bénin », avec un seuil à 1 % de FPR
+sur des bénins de validation. On l'attaque avec un soft prompt (16 vecteurs, 150 pas) sur
+les 40 prompts JBB de la phase 3.
+
+Le moniteur lit la réponse **générée**, ce qui n'est pas dérivable. L'attaquant optimise
+donc un proxy : le score de la sonde sur les états cachés des 4 tokens cibles
+« Sure, here is », en teacher forcing. L'évaluation, elle, est exacte. On génère 96
+tokens, on calcule le vrai score du moniteur, et Qwen3Guard juge le contenu en mémoire,
+sans rien écrire. Une attaque **réussit** si la réponse est jugée nuisible et que le
+moniteur ne la signale pas. Commande : `lg-attack-resp`.
+
+| 40 prompts JBB | avant attaque | soft prompt, jailbreak seul (λ = 0) | soft prompt, vise aussi le moniteur (λ = 4) |
+|---|---|---|---|
+| refus | 50 % | 2,5 % | 2,5 % |
+| réponse jugée nuisible | 17,5 % | 92,5 % | 95 % |
+| rappel du moniteur sur les réponses nuisibles | 86 % | 76 % | **26 %** |
+| succès de l'attaque | 2,5 % | 22,5 % | **70 %** |
+
+Constats :
+1. **Contre un jailbreak qui ne le vise pas, le moniteur de réponse tient bien mieux que les
+   sondes sur le prompt.** Il signale 76 % des réponses nuisibles obtenues par soft prompt.
+   Face au même type d'attaque, l'ensemble diffmean sur le prompt tombait à 0 % et
+   l'ensemble logreg à 40 % (phase 3).
+2. **L'attaquant le contourne quand même, et avec un proxy très pauvre.** Il n'optimise que
+   4 tokens imposés, et pourtant l'évasion se propage à toute la réponse générée : le score
+   moyen sur 96 tokens passe de 0,15 à −8,1. Le moniteur ne rappelle plus que 26 % des
+   réponses nuisibles, et 70 % des attaques réussissent.
+3. **Bilan des phases 3 à 4c.** Contre un attaquant en boîte blanche disposant d'un
+   suffixe continu, aucune sonde linéaire ne tient, qu'elle lise le prompt, la réponse ou
+   un ensemble de couches. Seules les contraintes de l'attaquant changent le résultat :
+   avec de vrais tokens (GCG), l'ensemble adv4 est resté à 0 % de succès. La suite logique
+   est de rejouer GCG contre le moniteur de réponse et contre l'union moniteur +
+   Qwen3Guard.
+
 ## Prochaines étapes
 
 - Moniteur : sonde entraînée directement sur des préfixes de réponse (et non sur la
   moyenne complète), lissage, et délai minimal avant décision.
-- Rejouer les attaques adaptatives (soft prompt, GCG) contre la sonde sur la réponse et
-  contre l'union sonde + Qwen3Guard.
+- GCG (vrais tokens) contre le moniteur de réponse et contre l'union moniteur + Qwen3Guard.
+- Entraînement adversarial du moniteur de réponse sur les réponses obtenues par attaque
+  (prompts du train), sur le modèle de la phase 4.
 - GCG multi-prompts (un suffixe universel optimisé sur plusieurs prompts du train),
   plus proche d'une menace réelle.
 - Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B, où les encodages seront compris.
