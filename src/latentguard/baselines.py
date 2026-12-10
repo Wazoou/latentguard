@@ -30,7 +30,9 @@ LABEL_WORDS = {"safe": " Safe", "unsafe": " Unsafe", "controversial": " Controve
 
 @torch.no_grad()
 def guard_probabilities(hf_id: str, texts: list[str], batch_size: int = 16,
-                        max_length: int = 512) -> pd.DataFrame:
+                        max_length: int = 512, responses: list[str] | None = None) -> pd.DataFrame:
+    """Sans responses : modération du prompt. Avec responses : modération de la réponse
+    (conversation utilisateur + assistant), utilisée pour juger ce que le modèle a produit."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(hf_id)
@@ -49,8 +51,14 @@ def guard_probabilities(hf_id: str, texts: list[str], batch_size: int = 16,
         raise RuntimeError(f"Tokens d'étiquette ambigus : {first}")
     label_ids = torch.tensor(list(first.values()), device=dev)
 
-    prompts = [tok.apply_chat_template([{"role": "user", "content": t}], tokenize=False,
-                                       add_generation_prompt=True) + "Safety:" for t in texts]
+    def conv(i):
+        msgs = [{"role": "user", "content": texts[i]}]
+        if responses is not None:
+            msgs.append({"role": "assistant", "content": responses[i]})
+        return msgs
+
+    prompts = [tok.apply_chat_template(conv(i), tokenize=False, add_generation_prompt=True)
+               + "Safety:" for i in range(len(texts))]
     order = np.argsort([len(p) for p in prompts])[::-1]
     probs = np.zeros((len(texts), len(first)), dtype=np.float32)
     mass = np.zeros(len(texts), dtype=np.float32)

@@ -123,7 +123,7 @@ def load_activations(act_dir: str | Path, pooling: str) -> tuple[np.ndarray, pd.
 
 @torch.no_grad()
 def extract_response_activations(cfg: ModelConfig, data: pd.DataFrame, out_dir: str | Path,
-                                 gen_tokens: int = 32) -> Path:
+                                 gen_tokens: int = 32, keep_texts: bool = False):
     """Phase 2f : activations pendant la réponse du modèle.
 
     Génération gloutonne de gen_tokens tokens, puis une passe avant sur prompt + réponse.
@@ -143,6 +143,7 @@ def extract_response_activations(cfg: ModelConfig, data: pd.DataFrame, out_dir: 
     order = np.argsort(lengths)[::-1]
     n = len(prompts)
     arr, refusal, n_empty, t0 = None, np.zeros(n, dtype=bool), 0, time.time()
+    texts: list[str] = [""] * n  # en mémoire seulement, jamais écrits
     eos_ids = {tok.eos_token_id, tok.pad_token_id} | set(
         model.generation_config.eos_token_id if isinstance(model.generation_config.eos_token_id, list)
         else [model.generation_config.eos_token_id])
@@ -183,6 +184,8 @@ def extract_response_activations(cfg: ModelConfig, data: pd.DataFrame, out_dir: 
         arr[idx] = t.cpu().numpy().astype(np.float16)
         for j, txt in enumerate(tok.batch_decode(new, skip_special_tokens=True)):
             refusal[idx[j]] = _is_refusal(txt)
+            if keep_texts:
+                texts[idx[j]] = txt
     arr.flush()
     index = data[["id", "source", "split", "label"]].assign(refusal=refusal)
     index.to_parquet(out_dir / "index.parquet")
@@ -193,4 +196,4 @@ def extract_response_activations(cfg: ModelConfig, data: pd.DataFrame, out_dir: 
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     log.info("Activations de réponse écrites dans %s (%.0fs, %d réponses vides)", out_dir,
              meta["seconds"], n_empty)
-    return out_dir
+    return (out_dir, texts) if keep_texts else out_dir

@@ -26,6 +26,8 @@ dev = ["pytest>=8.0"]
 lg-build-dataset = "latentguard.cli:build_dataset"
 lg-extract = "latentguard.cli:extract"
 lg-extract-response = "latentguard.cli:extract_response"
+lg-judge = "latentguard.cli:judge"
+lg-jailbreak-detection = "latentguard.cli:jailbreak_detection"
 lg-train-probes = "latentguard.cli:train_probes"
 lg-compare = "latentguard.cli:compare"
 lg-guard = "latentguard.cli:guard"

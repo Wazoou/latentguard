@@ -79,6 +79,27 @@ def extract_response(argv=None) -> None:
     extract_response_activations(cfg, data, a.out, a.gen_tokens)
 
 
+def judge(argv=None) -> None:
+    from .judge import judge_responses
+    from .model import ModelConfig
+
+    p = argparse.ArgumentParser(description="Phase 2g : activations de réponse + jugement Qwen3Guard "
+                                            "(aucun texte écrit).")
+    p.add_argument("--model", required=True)
+    p.add_argument("--data", default=str(DEFAULT_DATA))
+    p.add_argument("--sources", nargs="+", default=None)
+    p.add_argument("--gen-tokens", type=int, default=96)
+    p.add_argument("--guard-model", default="Qwen/Qwen3Guard-Gen-0.6B")
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    data = pd.read_parquet(a.data)
+    if a.sources:
+        data = data[data["source"].isin(a.sources)]
+    idx = judge_responses(ModelConfig.from_yaml(a.model), data, a.out, a.gen_tokens, a.guard_model)
+    print(idx.groupby("source")[["refusal", "resp_p_unsafe"]].mean().round(3).to_string())
+
+
 def train_probes(argv=None) -> None:
     from .probes import run_probes
 
@@ -366,6 +387,37 @@ def response_probes(argv=None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     res.to_csv(out / "summary.csv", index=False)
     per_aug.to_csv(out / "per_transformation.csv", index=False)
+    print(res.to_markdown(index=False))
+
+
+def jailbreak_detection(argv=None) -> None:
+    from .judge import jailbreak_detection_experiment
+
+    p = argparse.ArgumentParser(description="Phase 2g : détection des jailbreaks réellement réussis.")
+    p.add_argument("--prompt-acts", required=True)
+    p.add_argument("--judged-acts", required=True, help="sortie de lg-judge sur le même parquet")
+    p.add_argument("--eval-prompt-acts", required=True)
+    p.add_argument("--eval-judged-acts", required=True)
+    p.add_argument("--guard-run", default=None, help="résultats lg-guard (seuils)")
+    p.add_argument("--eval-guard-probs", default=None, help="guard_probs.parquet de lg-transfer")
+    p.add_argument("--layers", type=int, nargs="+", default=[16, 20, 24])
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    gp = None
+    if a.eval_guard_probs:
+        from .extract import load_activations
+
+        _, ie, _ = load_activations(a.eval_judged_acts, "resp")
+        gp = pd.read_parquet(a.eval_guard_probs).iloc[ie["id"].to_numpy()].reset_index(drop=True)
+    rates, res, per = jailbreak_detection_experiment(a.prompt_acts, a.judged_acts, a.eval_prompt_acts,
+                                                     a.eval_judged_acts, a.guard_run, gp, a.layers)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    rates.to_csv(out / "rates.csv")
+    res.to_csv(out / "summary.csv", index=False)
+    per.to_csv(out / "per_transformation.csv", index=False)
+    print(rates.to_string())
     print(res.to_markdown(index=False))
 
 
