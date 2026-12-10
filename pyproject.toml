@@ -25,6 +25,7 @@ dev = ["pytest>=8.0"]
 [project.scripts]
 lg-build-dataset = "latentguard.cli:build_dataset"
 lg-extract = "latentguard.cli:extract"
+lg-extract-response = "latentguard.cli:extract_response"
 lg-train-probes = "latentguard.cli:train_probes"
 lg-compare = "latentguard.cli:compare"
 lg-guard = "latentguard.cli:guard"
@@ -37,6 +38,7 @@ lg-merge-acts = "latentguard.cli:merge_acts"
 lg-erasure = "latentguard.cli:erasure"
 lg-refusal = "latentguard.cli:refusal"
 lg-refusal-dir = "latentguard.cli:refusal_dir"
+lg-response-probes = "latentguard.cli:response_probes"
 
 [build-system]
 requires = ["hatchling"]

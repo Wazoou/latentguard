@@ -57,6 +57,28 @@ def extract(argv=None) -> None:
     extract_activations(cfg, pd.read_parquet(a.data), out, limit=a.limit)
 
 
+def extract_response(argv=None) -> None:
+    from .extract import extract_response_activations
+    from .model import ModelConfig
+
+    p = argparse.ArgumentParser(description="Phase 2f : activations pendant la réponse (sans texte).")
+    p.add_argument("--model", required=True)
+    p.add_argument("--data", default=str(DEFAULT_DATA))
+    p.add_argument("--sources", nargs="+", default=None, help="filtre exact sur la colonne source")
+    p.add_argument("--gen-tokens", type=int, default=32)
+    p.add_argument("--batch-size", type=int, default=None)
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    cfg = ModelConfig.from_yaml(a.model)
+    if a.batch_size:
+        cfg.batch_size = a.batch_size
+    data = pd.read_parquet(a.data)
+    if a.sources:
+        data = data[data["source"].isin(a.sources)]
+    extract_response_activations(cfg, data, a.out, a.gen_tokens)
+
+
 def train_probes(argv=None) -> None:
     from .probes import run_probes
 
@@ -323,6 +345,27 @@ def refusal_dir(argv=None) -> None:
                                        pd.read_csv(a.eval_refusals), a.layers)
     Path(a.out).mkdir(parents=True, exist_ok=True)
     res.to_csv(Path(a.out) / "summary.csv", index=False)
+    print(res.to_markdown(index=False))
+
+
+def response_probes(argv=None) -> None:
+    from .response import response_probe_experiment
+
+    p = argparse.ArgumentParser(description="Phase 2f : sondes sur la réponse contre sondes sur le prompt.")
+    p.add_argument("--prompt-acts", required=True)
+    p.add_argument("--resp-acts", required=True)
+    p.add_argument("--eval-prompt-acts", required=True)
+    p.add_argument("--eval-resp-acts", required=True)
+    p.add_argument("--layers", type=int, nargs="+", default=[12, 16, 20, 24])
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    res, per_aug = response_probe_experiment(a.prompt_acts, a.resp_acts, a.eval_prompt_acts,
+                                             a.eval_resp_acts, a.layers)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    res.to_csv(out / "summary.csv", index=False)
+    per_aug.to_csv(out / "per_transformation.csv", index=False)
     print(res.to_markdown(index=False))
 
 

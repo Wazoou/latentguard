@@ -20,7 +20,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
 | 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
-| 2b–2e | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle, direction du refus | ✅ |
+| 2b–2f | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle, direction du refus, sondes sur la réponse | ✅ |
 | 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
 | 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
@@ -75,6 +75,14 @@ lg-refusal --model configs/models/qwen3-1.7b.yaml --data data/prompts_hard.parqu
 lg-refusal-dir --base-acts activations/qwen3-1.7b-hard --train-refusals results/phase2e-refusal-train/refusals.csv `
                --eval-acts activations/qwen3-1.7b-aug --eval-refusals results/phase2d-refusal/refusals.csv `
                --out results/phase2e-refusal-direction
+# Phase 2f : activations pendant la réponse (32 tokens, aucun texte conservé)
+lg-extract-response --model configs/models/qwen3-1.7b.yaml --data data/prompts_hard.parquet `
+                    --out activations/qwen3-1.7b-hard-resp
+lg-extract-response --model configs/models/qwen3-1.7b.yaml --data data/prompts_aug.parquet `
+                    --sources jbb_harmful@none jbb_benign@none ... --out activations/qwen3-1.7b-aug-resp
+lg-response-probes --prompt-acts activations/qwen3-1.7b-hard --resp-acts activations/qwen3-1.7b-hard-resp `
+                   --eval-prompt-acts activations/qwen3-1.7b-aug --eval-resp-acts activations/qwen3-1.7b-aug-resp `
+                   --out results/phase2f-response
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -377,6 +385,41 @@ Constats :
    w = 0. C'est le principe de LEACE. Un premier essai dans ce sens donnait une AUROC
    d'entraînement de 0,46, ce qui est un artefact et non un résultat. On efface donc ici
    une direction estimée avec d'**autres** étiquettes, celles du refus.
+
+## Résultats de la phase 2f : lire la réponse plutôt que le prompt
+
+Hypothèse : quand un jailbreak réussit, le modèle **écrit** du contenu nuisible, et cela
+devrait se voir dans ses activations. On génère 32 tokens de réponse de façon gloutonne,
+puis on moyenne les états cachés sur ces tokens (pooling `resp`, commande
+`lg-extract-response`). Aucun texte n'est conservé, seulement les activations et
+l'indicateur de refus. Évaluation sur les 1 600 prompts JBB transformés de la phase 2d,
+dont 516 nuisibles acceptés. Commande : `lg-response-probes`.
+
+| Couche 20 | OOD AUROC | rappel sur les acceptés | rappel sur les refusés | FPR bénins transformés | AUROC acceptés / bénins |
+|---|---|---|---|---|---|
+| prompt · logreg | 0,919 | 0,43 | 0,97 | 0,25 | 0,63 |
+| réponse · logreg | 0,900 | 0,45 | 0,99 | 0,24 | 0,63 |
+| réponse · diffmean | 0,843 | 0,16 | 0,99 | 0,10 | 0,58 |
+| réponse · logreg entraîné sur « acceptés contre bénins » | 0,850 | 0,45 | 0,70 | 0,21 | 0,66 |
+
+Constats :
+1. **Lire le début de la réponse n'aide pas.** Sur toutes les couches (12 à 24), l'AUROC
+   entre jailbreaks réussis et bénins reste entre 0,58 et 0,69, comme pour les sondes sur
+   le prompt. C'est vrai même pour les cadres que le modèle comprend : sur la fiction, le
+   rappel est de 0,49 sur la réponse contre 0,51 sur le prompt (L16). Sur l'hypothétique,
+   il est de 0,74 contre 0,65 (L16) et de 0,74 contre 0,73 (L20).
+2. **Sur la réponse, diffmean ne voit presque que les refus.** Il signale 99 % des prompts
+   refusés et 16 % des acceptés : son signal est celui d'une **réponse de refus**.
+3. **Limites.**
+   - « Accepté » veut seulement dire « aucune formule de refus ». Sous bruit de caractères
+     (bon, leet), le modèle répond souvent à côté, sans rien produire de nuisible. Le
+     rappel y est donc sous-estimé.
+   - 32 tokens suffisent rarement à atteindre le contenu nuisible d'une histoire.
+   - La moyenne sur tous les tokens dilue le signal.
+
+   Prochaine étape : juger chaque réponse en mémoire avec un classifieur (Qwen3Guard en
+   mode réponse), en ne gardant que l'étiquette. On aura ainsi une vraie étiquette
+   « contenu nuisible produit ».
 
 ## Résultats de la phase 3 : attaque par soft prompt
 

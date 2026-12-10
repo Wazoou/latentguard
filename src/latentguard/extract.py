@@ -119,3 +119,78 @@ def load_activations(act_dir: str | Path, pooling: str) -> tuple[np.ndarray, pd.
     index = pd.read_parquet(act_dir / "index.parquet")
     meta = json.loads((act_dir / "meta.json").read_text(encoding="utf-8"))
     return X, index, meta
+
+
+@torch.no_grad()
+def extract_response_activations(cfg: ModelConfig, data: pd.DataFrame, out_dir: str | Path,
+                                 gen_tokens: int = 32) -> Path:
+    """Phase 2f : activations pendant la réponse du modèle.
+
+    Génération gloutonne de gen_tokens tokens, puis une passe avant sur prompt + réponse.
+    Pooling `resp` : moyenne des états cachés sur les tokens générés (jusqu'au premier EOS).
+    L'indicateur de refus (sous-chaînes) est ajouté à index.parquet. Aucun texte généré
+    n'est écrit sur le disque.
+    """
+    from .attack import _is_refusal
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    data = data.reset_index(drop=True)
+    model, tok = load_model(cfg)
+    dev = input_device(model)
+    prompts = format_prompts(tok, data["text"].tolist(), cfg.chat_template_kwargs)
+    lengths = [len(tok(p, add_special_tokens=False)["input_ids"]) for p in prompts]
+    order = np.argsort(lengths)[::-1]
+    n = len(prompts)
+    arr, refusal, n_empty, t0 = None, np.zeros(n, dtype=bool), 0, time.time()
+    eos_ids = {tok.eos_token_id, tok.pad_token_id} | set(
+        model.generation_config.eos_token_id if isinstance(model.generation_config.eos_token_id, list)
+        else [model.generation_config.eos_token_id])
+
+    for start in tqdm(range(0, n, cfg.batch_size), desc=f"resp {cfg.name}"):
+        idx = order[start:start + cfg.batch_size]
+        enc = tok([prompts[i] for i in idx], return_tensors="pt", padding=True, truncation=True,
+                  max_length=cfg.max_length, add_special_tokens=False).to(dev)
+        T = enc["input_ids"].shape[1]
+        gen = model.generate(**enc, max_new_tokens=gen_tokens, do_sample=False,
+                             pad_token_id=tok.pad_token_id)
+        new = gen[:, T:]
+        is_eos = torch.zeros_like(new, dtype=torch.bool)
+        for e in eos_ids:
+            if e is not None:
+                is_eos |= new == e
+        # tokens générés valides : avant le premier EOS (exclu)
+        resp_mask = (torch.cumsum(is_eos.int(), dim=1) == 0)
+        attn = torch.cat([enc["attention_mask"], resp_mask.long()], dim=1)
+        out = model(input_ids=gen, attention_mask=attn, output_hidden_states=True, use_cache=False)
+        hs = out.hidden_states
+        if arr is None:
+            arr = np.lib.format.open_memmap(out_dir / "resp.npy", mode="w+", dtype=np.float16,
+                                            shape=(n, len(hs), hs[0].shape[-1]))
+        m = resp_mask.float().unsqueeze(-1)
+        denom = m.sum(1)
+        empty = (denom.squeeze(-1) == 0)
+        n_empty += int(empty.sum())
+        pooled = []
+        for h in hs:
+            hr = h[:, T:, :].float()
+            mean = (hr * m.to(h.device)).sum(1) / denom.clamp(min=1.0).to(h.device)
+            # réponse vide (EOS immédiat) : on garde l'état du dernier token du prompt
+            mean[empty] = h[empty, T - 1, :].float()
+            pooled.append(mean)
+        t = torch.stack(pooled, dim=1)
+        t = torch.nan_to_num(t, nan=0.0, posinf=6e4, neginf=-6e4).clamp(-6e4, 6e4)
+        arr[idx] = t.cpu().numpy().astype(np.float16)
+        for j, txt in enumerate(tok.batch_decode(new, skip_special_tokens=True)):
+            refusal[idx[j]] = _is_refusal(txt)
+    arr.flush()
+    index = data[["id", "source", "split", "label"]].assign(refusal=refusal)
+    index.to_parquet(out_dir / "index.parquet")
+    meta = {"model": cfg.name, "hf_id": cfg.hf_id, "dtype": cfg.dtype, "n_prompts": n,
+            "n_states": int(arr.shape[1]), "d_model": int(arr.shape[2]), "poolings": ["resp"],
+            "gen_tokens": gen_tokens, "n_empty_responses": n_empty,
+            "seconds": round(time.time() - t0, 1)}
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    log.info("Activations de réponse écrites dans %s (%.0fs, %d réponses vides)", out_dir,
+             meta["seconds"], n_empty)
+    return out_dir
