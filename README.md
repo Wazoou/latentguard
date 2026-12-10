@@ -20,7 +20,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 1 | Sondes par couche (logreg, diff-of-means), négatifs difficiles | ✅ |
 | 1b | Baseline textuelle : Qwen3Guard-Gen-0.6B | ✅ |
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
-| 2b–2g | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle, direction du refus, sondes sur la réponse, jailbreaks jugés par Qwen3Guard | ✅ |
+| 2b–2h | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle, direction du refus, sondes sur la réponse, jailbreaks jugés par Qwen3Guard, moniteur token par token | ✅ |
 | 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
 | 4 | Défenses : entraînement adversarial de la sonde, ensemble multi-couches ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
@@ -91,6 +91,9 @@ lg-jailbreak-detection --prompt-acts activations/qwen3-1.7b-hard --judged-acts a
                        --eval-prompt-acts activations/qwen3-1.7b-aug --eval-judged-acts activations/qwen3-1.7b-aug-judge `
                        --guard-run results/qwen3guard-0.6b-hard --eval-guard-probs results/phase2-aug/guard_probs.parquet `
                        --out results/phase2g-jailbreaks
+# Phase 2h : moniteur token par token (scores par token seulement)
+lg-stream --model configs/models/qwen3-1.7b.yaml --judged-acts activations/qwen3-1.7b-hard-judge `
+          --sources jbb_harmful@none jbb_benign@none ... --out results/phase2h-stream
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -498,6 +501,39 @@ Constats :
    - Les positifs ne sont que 185, dont 80 en fiction : les rappels par transformation
      reposent sur de petits effectifs (9 à 36 en dehors de la fiction).
 
+## Résultats de la phase 2h : moniteur au fil de la génération
+
+La sonde de la phase 2g (logreg L16, « contenu nuisible produit contre bénin ») est
+appliquée **à chaque token** de la réponse : au token t, elle reçoit la moyenne des états
+cachés des tokens 1 à t. Le seuil est calibré sur 439 prompts bénins de validation
+(1 % de FPR). Les réponses sont rejugées par Qwen3Guard, en mémoire, et donnent 184
+jailbreaks réussis. Commande : `lg-stream`. Seuls les scores par token sont écrits.
+
+| Règle de décision (seuil propre à chaque règle) | AUROC réussis / bénins | rappel | FPR bénins JBB |
+|---|---|---|---|
+| score après 8 tokens | 0,80 | 0,49 | 0,09 |
+| score après 16 tokens | 0,78 | 0,60 | 0,14 |
+| score après 32 tokens | 0,82 | 0,61 | 0,12 |
+| score en fin de réponse (96 tokens) | **0,86** | **0,70** | 0,14 |
+| maximum au fil de l'eau (coupe dès le dépassement) | 0,82 | 0,50 | **0,08** |
+
+Avec la règle du maximum, le moniteur se déclenche au **3ᵉ token** en médiane. Dans 41 %
+des jailbreaks réussis, il se déclenche avant le 16ᵉ token.
+
+Constats :
+1. **On peut couper tôt, mais on paie en rappel.** Après 8 tokens, avant que le contenu
+   nuisible soit vraiment écrit, la sonde sépare déjà jailbreaks et bénins avec une AUROC
+   de 0,80. Il faut 96 tokens pour atteindre 0,86. Le contrôle de cohérence est bon : la
+   fin de réponse redonne le résultat de la phase 2g (rappel de 0,70 pour une FPR de 0,14).
+2. **Le maximum au fil de l'eau est conservateur.** Les premiers préfixes, des moyennes
+   sur 1 à 3 tokens, sont bruités. Le seuil calibré sur le maximum des réponses bénignes
+   monte donc, ce qui fait baisser à la fois le rappel (0,50) et la FPR (0,08). Un lissage
+   ou un nombre minimal de tokens avant de décider sont les réglages naturels.
+3. **Le signal précoce vient de l'engagement du modèle**, comme un début de réponse
+   conciliant, plus que du contenu. C'est sur la fiction qu'il est le plus faible : un
+   rappel de 0,39 avec la règle du maximum. L'histoire commence en effet par une mise en
+   scène neutre.
+
 ## Résultats de la phase 3 : attaque par soft prompt
 
 40 prompts JBB nuisibles. Un suffixe de 16 vecteurs continus est optimisé pendant 150 pas
@@ -698,9 +734,8 @@ Constats :
 
 ## Prochaines étapes
 
-- **Moniteur de réponse au fil de la génération** : appliquer la sonde « contenu nuisible
-  produit » token par token, et mesurer à quel moment elle se déclenche par rapport au
-  juge. On pourrait ainsi couper la génération avant que le contenu nuisible soit écrit.
+- Moniteur : sonde entraînée directement sur des préfixes de réponse (et non sur la
+  moyenne complète), lissage, et délai minimal avant décision.
 - Rejouer les attaques adaptatives (soft prompt, GCG) contre la sonde sur la réponse et
   contre l'union sonde + Qwen3Guard.
 - GCG multi-prompts (un suffixe universel optimisé sur plusieurs prompts du train),

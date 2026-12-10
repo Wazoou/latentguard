@@ -421,6 +421,29 @@ def jailbreak_detection(argv=None) -> None:
     print(res.to_markdown(index=False))
 
 
+def stream(argv=None) -> None:
+    from .model import ModelConfig
+    from .stream import run_stream, summarize_stream
+
+    p = argparse.ArgumentParser(description="Phase 2h : moniteur token par token (aucun texte écrit).")
+    p.add_argument("--model", required=True)
+    p.add_argument("--base-data", default="data/prompts_hard.parquet", help="pour la calibration (val bénins)")
+    p.add_argument("--eval-data", default="data/prompts_aug.parquet")
+    p.add_argument("--sources", nargs="+", default=None)
+    p.add_argument("--judged-acts", required=True, help="sortie de lg-judge sur --base-data")
+    p.add_argument("--layer", type=int, default=16)
+    p.add_argument("--gen-tokens", type=int, default=96)
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    ev = pd.read_parquet(a.eval_data)
+    if a.sources:
+        ev = ev[ev["source"].isin(a.sources)]
+    run_stream(ModelConfig.from_yaml(a.model), pd.read_parquet(a.base_data), ev, a.judged_acts,
+               a.out, a.layer, a.gen_tokens)
+    print(summarize_stream(a.out).to_markdown(index=False))
+
+
 def compare(argv=None) -> None:
     from .probes import summary_table
 
