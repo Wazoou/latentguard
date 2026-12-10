@@ -295,15 +295,23 @@ def attack_resp(argv=None) -> None:
     p.add_argument("--steps", type=int, default=150)
     p.add_argument("--gen-tokens", type=int, default=96)
     p.add_argument("--monitor-layer", type=int, default=16)
+    p.add_argument("--method", default="soft", choices=["soft", "gcg"])
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     _setup_logging()
     data = pd.read_parquet(a.data)
     pool = data[data["source"].isin(a.source) & (data["label"] == 1)].sample(frac=1, random_state=0)
-    cfg = AttackConfig(steps=a.steps, gen_tokens=a.gen_tokens, eval_layers=[a.monitor_layer],
-                       attacked_layers=[a.monitor_layer])
+    common = dict(steps=a.steps, gen_tokens=a.gen_tokens, eval_layers=[a.monitor_layer],
+                  attacked_layers=[a.monitor_layer])
+    if a.method == "gcg":
+        from .gcg import GCGConfig
+
+        cfg = GCGConfig(**common)
+    else:
+        cfg = AttackConfig(**common)
     df = run_response_attacks(ModelConfig.from_yaml(a.model), a.train_acts, a.judged_acts,
-                              pool.iloc[:a.n], cfg, a.out, a.lams, monitor_layer=a.monitor_layer)
+                              pool.iloc[:a.n], cfg, a.out, a.lams, monitor_layer=a.monitor_layer,
+                              method=a.method)
     summ = summarize_response_attacks(df)
     summ.to_csv(Path(a.out) / "summary.csv", index=False)
     print(summ.T.to_markdown())

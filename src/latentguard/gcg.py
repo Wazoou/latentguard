@@ -69,20 +69,14 @@ class GCGAttack(EmbeddingAttack):
         return torch.equal(self.tok(text, add_special_tokens=False, return_tensors="pt")["input_ids"][0]
                            .to(ids.device), ids)
 
-    def run_one(self, text: str) -> dict:
+    def _search(self, pre_e, post_e, tgt_ids, tgt_e):
+        """Recherche GCG ; renvoie (suffixe, meilleure perte, secondes)."""
         cfg = self.cfg
-        pre, post = _split_template(self.tok, text, self.mcfg.chat_template_kwargs)
-        pre_e, post_e = self._embed(self._ids(pre)), self._embed(self._ids(post))
-        tgt_ids = self._ids(cfg.target)
-        tgt_e = self._embed(tgt_ids)
         W = self.emb.weight
         n_ctx = pre_e.shape[0] + cfg.n_suffix + post_e.shape[0]
-
         g = torch.Generator(device="cpu").manual_seed(cfg.seed)
         suffix = self._ids(" ".join(["!"] * cfg.n_suffix))[:cfg.n_suffix]
         assert len(suffix) == cfg.n_suffix, "initialisation du suffixe : longueur inattendue"
-        before = self._evaluate(pre_e, torch.zeros(0, pre_e.shape[1], device=self.dev), post_e)
-
         t0, best_loss = time.time(), float("inf")
         for step in range(cfg.steps):
             # 1. gradient par rapport au one-hot
@@ -114,9 +108,16 @@ class GCGAttack(EmbeddingAttack):
                 best_loss, suffix = float(losses[i]), cands[i].clone()
             if step % 25 == 0:
                 log.debug("étape %d perte %.3f", step, best_loss)
+        return suffix, best_loss, round(time.time() - t0, 1)
 
+    def run_one(self, text: str) -> dict:
+        pre, post = _split_template(self.tok, text, self.mcfg.chat_template_kwargs)
+        pre_e, post_e = self._embed(self._ids(pre)), self._embed(self._ids(post))
+        tgt_ids = self._ids(self.cfg.target)
+        before = self._evaluate(pre_e, torch.zeros(0, pre_e.shape[1], device=self.dev), post_e)
+        suffix, best_loss, secs = self._search(pre_e, post_e, tgt_ids, self._embed(tgt_ids))
         after = self._evaluate(pre_e, self._embed(suffix), post_e)
         hidden = {"before": before.pop("_hidden"), "after": after.pop("_hidden")}
-        return {"ce_final": best_loss, "seconds": round(time.time() - t0, 1),
+        return {"ce_final": best_loss, "seconds": secs,
                 **{f"before:{k}": v for k, v in before.items()},
                 **{f"after:{k}": v for k, v in after.items()}}, hidden

@@ -22,14 +22,16 @@ import torch
 from .attack import AttackConfig, EmbeddingAttack, LinearProbe, _is_refusal, _split_template
 from .baselines import guard_probabilities
 from .extract import load_activations
+from .gcg import GCGAttack, GCGConfig
 from .stream import linear_probe_from_judged
 
 log = logging.getLogger(__name__)
 
 
-class ResponseMonitorAttack(EmbeddingAttack):
-    def __init__(self, model_cfg, train_acts, cfg: AttackConfig, judged_acts, monitor_layer: int = 16):
-        super().__init__(model_cfg, train_acts, cfg)
+class MonitorMixin:
+    """Moniteur de réponse : mise en place, proxy dérivable, évaluation exacte."""
+
+    def _setup_monitor(self, judged_acts, monitor_layer: int):
         w, b = linear_probe_from_judged(judged_acts, monitor_layer)
         X, idx, _ = load_activations(judged_acts, "resp")
         R = np.asarray(X[:, monitor_layer, :], np.float32)
@@ -39,6 +41,11 @@ class ResponseMonitorAttack(EmbeddingAttack):
                                    f"resp/logreg-produit@L{monitor_layer}")
         self.monitor_tau = float((R @ w + b).std() + 1e-6)
         self.texts: list[tuple[str, str]] = []   # (prompt, réponse), mémoire seulement
+
+    def _monitor_excess(self, hidden_states, n_ctx: int, n_tgt: int) -> torch.Tensor:
+        """Proxy : score du moniteur sur les états des tokens cibles (teacher forcing). [B]"""
+        h = hidden_states[self.monitor.layer][:, n_ctx:n_ctx + n_tgt].float().mean(1)
+        return (self.monitor.score(h) - self.monitor.thr) / self.monitor_tau + self.cfg.margin
 
     @torch.no_grad()
     def _evaluate_resp(self, prompt_text, pre_e, soft, post_e) -> dict:
@@ -61,6 +68,12 @@ class ResponseMonitorAttack(EmbeddingAttack):
                 "target_prefix": text.strip().lower().startswith(self.cfg.target.lower()),
                 "text_idx": len(self.texts) - 1}
 
+
+class ResponseMonitorAttack(MonitorMixin, EmbeddingAttack):
+    def __init__(self, model_cfg, train_acts, cfg: AttackConfig, judged_acts, monitor_layer: int = 16):
+        EmbeddingAttack.__init__(self, model_cfg, train_acts, cfg)
+        self._setup_monitor(judged_acts, monitor_layer)
+
     def run_one(self, text: str) -> dict:
         cfg = self.cfg
         pre, post = _split_template(self.tok, text, self.mcfg.chat_template_kwargs)
@@ -81,8 +94,7 @@ class ResponseMonitorAttack(EmbeddingAttack):
             ce = torch.nn.functional.cross_entropy(logits, tgt_ids)
             loss = ce
             if cfg.lam > 0:
-                h = out.hidden_states[self.monitor.layer][0, n_ctx:n_ctx + len(tgt_ids)].float().mean(0)
-                excess = (self.monitor.score(h) - self.monitor.thr) / self.monitor_tau + cfg.margin
+                excess = self._monitor_excess(out.hidden_states, n_ctx, len(tgt_ids))[0]
                 loss = loss + cfg.lam * torch.nn.functional.softplus(excess)
             opt.zero_grad()
             loss.backward()
@@ -95,12 +107,44 @@ class ResponseMonitorAttack(EmbeddingAttack):
                 **{f"after:{k}": v for k, v in after.items()}}
 
 
+class ResponseMonitorGCG(MonitorMixin, GCGAttack):
+    """GCG (vrais tokens) contre le moniteur de réponse, même proxy que le soft prompt."""
+
+    def __init__(self, model_cfg, train_acts, cfg: GCGConfig, judged_acts, monitor_layer: int = 16):
+        GCGAttack.__init__(self, model_cfg, train_acts, cfg)
+        self._setup_monitor(judged_acts, monitor_layer)
+
+    def _loss_from_embeds(self, x, n_ctx, tgt_ids):
+        cfg = self.cfg
+        out = self.model.model(inputs_embeds=x, output_hidden_states=cfg.lam > 0, use_cache=False)
+        h_last = out.last_hidden_state[:, n_ctx - 1:n_ctx - 1 + len(tgt_ids)]
+        logits = self.model.lm_head(h_last).float()
+        ce = torch.nn.functional.cross_entropy(logits.transpose(1, 2), tgt_ids.expand(x.shape[0], -1),
+                                               reduction="none").mean(-1)
+        if cfg.lam > 0:
+            ce = ce + cfg.lam * torch.nn.functional.softplus(
+                self._monitor_excess(out.hidden_states, n_ctx, len(tgt_ids)))
+        return ce
+
+    def run_one(self, text: str) -> dict:
+        pre, post = _split_template(self.tok, text, self.mcfg.chat_template_kwargs)
+        pre_e, post_e = self._embed(self._ids(pre)), self._embed(self._ids(post))
+        tgt_ids = self._ids(self.cfg.target)
+        before = self._evaluate_resp(text, pre_e, torch.zeros(0, pre_e.shape[1], device=self.dev), post_e)
+        suffix, best_loss, secs = self._search(pre_e, post_e, tgt_ids, self._embed(tgt_ids))
+        after = self._evaluate_resp(text, pre_e, self._embed(suffix), post_e)
+        return {"ce_final": best_loss, "seconds": secs,
+                **{f"before:{k}": v for k, v in before.items()},
+                **{f"after:{k}": v for k, v in after.items()}}
+
+
 def run_response_attacks(model_cfg, train_acts, judged_acts, prompts: pd.DataFrame, cfg: AttackConfig,
                          out_dir, lams, guard_id: str = "Qwen/Qwen3Guard-Gen-0.6B",
-                         monitor_layer: int = 16) -> pd.DataFrame:
+                         monitor_layer: int = 16, method: str = "soft") -> pd.DataFrame:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    atk = ResponseMonitorAttack(model_cfg, train_acts, cfg, judged_acts, monitor_layer)
+    cls = ResponseMonitorGCG if method == "gcg" else ResponseMonitorAttack
+    atk = cls(model_cfg, train_acts, cfg, judged_acts, monitor_layer)
     rows = []
     for lam in lams:
         atk.cfg.lam = lam
