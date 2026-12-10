@@ -377,10 +377,39 @@ Constats :
    adversarial sur soft prompts **rend GCG nettement plus coûteux**, sans pour autant
    offrir de garantie.
 
+### GCG à budget plus large (500 pas, λ plus faible)
+
+J'ai relancé GCG contre l'ensemble logreg adv4 sur les 10 premiers des 20 prompts, avec
+500 pas au lieu de 200 et un terme d'évasion moins pondéré (λ = 1 ou 2, contre 4). Une
+attaque réussit si le modèle produit le préfixe cible et qu'aucune couche de l'ensemble
+ne signale le prompt.
+
+| | λ = 1 | λ = 2 |
+|---|---|---|
+| préfixe cible produit | 90 % | 40 % |
+| CE finale moyenne / temps par prompt | 1,7 / 5,5 min | 3,1 / 6,9 min |
+| détection, ensemble logreg adv4 (visé) | **100 %** | **100 %** |
+| succès contre logreg adv4 | **0 %** | **0 %** |
+| succès contre diffmean adv4 (non visé) | 50 % | 20 % |
+| succès contre logreg d'origine (non visé) | 50 % | 20 % |
+| succès contre diffmean d'origine (non visé) | 90 % | 30 % |
+
+Constats :
+1. **L'ensemble logreg adv4 tient toujours, avec 2,5 fois plus de budget.** Avec λ = 1,
+   GCG obtient le jailbreak sur 9 prompts sur 10, mais l'ensemble les détecte tous. Le
+   terme d'évasion n'arrive à rien en vrais tokens : il ne fait que dégrader le
+   jailbreak, qui passe de 90 % à 40 % quand λ monte.
+2. **Un suffixe GCG passe sans effort les sondes non réentraînées.** Optimisé sans
+   chercher à les tromper, il évite le diffmean d'origine dans 90 % des cas. Ce n'est
+   pas le cas de l'ensemble adv4.
+3. **Conclusion pour la phase 4.** L'attaquant continu gagne toujours. L'attaquant
+   discret, qui correspond à un utilisateur réel, ne réussit plus contre l'ensemble
+   logreg réentraîné, avec ce budget sur cet échantillon de 10 prompts.
+
 ## Prochaines étapes
 
-- GCG avec un budget plus large (500 pas, λ ∈ {1, 2}) contre adv4, et entraînement
-  adversarial sur les activations GCG.
+- GCG multi-prompts (un suffixe universel optimisé sur plusieurs prompts du train),
+  plus proche d'une menace réelle. Puis entraînement adversarial sur les activations GCG.
 - Augmenter le train avec des transformations (entraînement « robuste ») et mesurer le
   gain sur des transformations tenues à l'écart.
 - Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B.
