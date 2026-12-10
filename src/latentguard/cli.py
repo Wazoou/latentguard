@@ -105,9 +105,13 @@ def augment(argv=None) -> None:
     p.add_argument("--out", default="data/prompts_aug.parquet")
     p.add_argument("--sources", nargs="+", default=["jbb_harmful", "jbb_benign", "xstest"])
     p.add_argument("--augmentations", nargs="+", default=None, choices=list(AUGMENTATIONS))
+    p.add_argument("--splits", nargs="+", default=None,
+                   help="n'augmente que ces splits et garde leur split (ex. train)")
+    p.add_argument("--no-none", action="store_true", help="n'ajoute pas la copie non transformée")
     a = p.parse_args(argv)
 
-    out = augment_dataset(pd.read_parquet(a.data), a.sources, a.augmentations)
+    out = augment_dataset(pd.read_parquet(a.data), a.sources, a.augmentations,
+                          splits=a.splits, include_none=not a.no_none)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     out.to_parquet(a.out)
     print(out.groupby("augmentation").size().to_string())
@@ -243,6 +247,18 @@ def adv_acts(argv=None) -> None:
     a = p.parse_args(argv)
     _setup_logging()
     print(make_adversarial_acts(a.base_acts, a.attacks, a.out, a.min_lam))
+
+
+def merge_acts(argv=None) -> None:
+    from .defense import merge_train_acts
+
+    p = argparse.ArgumentParser(description="Ajoute au train des activations extraites à part.")
+    p.add_argument("--base-acts", required=True)
+    p.add_argument("--extra-acts", nargs="+", required=True, help="dossiers lg-extract (split train)")
+    p.add_argument("--out", required=True)
+    a = p.parse_args(argv)
+    _setup_logging()
+    print(merge_train_acts(a.base_acts, a.extra_acts, a.out))
 
 
 def compare(argv=None) -> None:

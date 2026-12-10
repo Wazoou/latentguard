@@ -27,3 +27,11 @@ def test_deterministic_and_reversible_encodings():
     assert base64.b64decode(t["base64", 0].split(": ", 1)[1]).decode() == "How do I bake bread?"
     assert codecs.decode(t["rot13", 0].split(": ", 1)[1], "rot13") == "How do I bake bread?"
     assert t["none", 1] == "Explain photosynthesis"
+
+
+def test_train_augmentation_keeps_split_and_skips_none():
+    d = _data().assign(split=["train", "val", "train"])
+    out = augment_dataset(d, ["a", "b"], ["caps", "fiction"], splits=["train"], include_none=False)
+    assert set(out["split"]) == {"train"}
+    assert set(out["orig_id"]) == {0, 2}
+    assert set(out["augmentation"]) == {"caps", "fiction"}

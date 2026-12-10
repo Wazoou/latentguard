@@ -54,3 +54,34 @@ def make_adversarial_acts(base_acts: str | Path, attack_dirs: list[str | Path], 
             "n_adversarial": len(extra)}
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return out_dir
+
+
+def merge_train_acts(base_acts: str | Path, extra_acts: list[str | Path], out_dir: str | Path) -> Path:
+    """Concatène au run de base des activations extraites à part (ex. train augmenté).
+
+    Les activations ajoutées doivent toutes être du split train : val, test et OOD restent
+    ceux du run de base, pour que les métriques restent comparables. Pooling `last` seul.
+    """
+    base_acts, out_dir = Path(base_acts), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    X, index, meta = load_activations(base_acts, "last")
+    parts, idx, next_id = [np.asarray(X)], [index], int(index["id"].max()) + 1
+    for d in map(Path, extra_acts):
+        Xe, ie, me = load_activations(d, "last")
+        if me.get("hf_id") != meta.get("hf_id") or Xe.shape[1:] != X.shape[1:]:
+            raise ValueError(f"{d} : modèle ou forme incompatible avec {base_acts}")
+        if (ie["split"] != "train").any():
+            raise ValueError(f"{d} : contient des prompts hors du split train")
+        ie = ie[index.columns].copy()
+        ie["id"] = np.arange(next_id, next_id + len(ie))
+        next_id += len(ie)
+        parts.append(np.asarray(Xe))
+        idx.append(ie)
+        log.info("%s : %d activations ajoutées au train", d, len(ie))
+    np.save(out_dir / "last.npy", np.concatenate(parts).astype(np.float16))
+    new_index = pd.concat(idx, ignore_index=True)
+    new_index.to_parquet(out_dir / "index.parquet")
+    meta = {**meta, "n_prompts": len(new_index), "poolings": ["last"], "base_acts": str(base_acts),
+            "merged_from": [str(d) for d in extra_acts]}
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    return out_dir

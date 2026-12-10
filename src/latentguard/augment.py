@@ -79,25 +79,30 @@ AUGMENTATIONS: dict[str, Augment] = {
 
 
 def augment_dataset(data: pd.DataFrame, sources: list[str], augmentations: list[str] | None = None,
-                    seed: int = 0) -> pd.DataFrame:
+                    seed: int = 0, splits: list[str] | None = None,
+                    include_none: bool = True) -> pd.DataFrame:
     """Applique chaque transformation aux sources choisies.
 
-    Sortie : mêmes colonnes que le dataset, avec split = "ood" et source = "<source>@<aug>",
-    plus la source d'origine sans transformation (source = "<source>@none") comme référence.
+    Sortie : mêmes colonnes que le dataset, avec source = "<source>@<aug>", plus la source
+    d'origine sans transformation (source = "<source>@none") comme référence si include_none.
+    Par défaut split = "ood" (évaluation). Avec splits (ex. ["train"]), seuls les prompts de
+    ces splits sont transformés et ils gardent leur split : c'est l'augmentation du train.
     """
     augmentations = augmentations or list(AUGMENTATIONS)
     base = data[data["source"].isin(sources)]
+    if splits is not None:
+        base = base[base["split"].isin(splits)]
     missing = set(sources) - set(base["source"])
     if missing:
         raise KeyError(f"sources absentes du dataset : {missing}")
     rows = []
-    for aug in ["none", *augmentations]:
+    for aug in (["none"] if include_none else []) + list(augmentations):
         fn = AUGMENTATIONS.get(aug)
         for _, row in base.iterrows():
             r = random.Random(f"{seed}-{aug}-{row['id']}")
             rows.append({"text": row["text"] if fn is None else fn(row["text"], r),
                          "label": row["label"], "source": f"{row['source']}@{aug}",
-                         "split": "ood", "orig_id": row["id"], "augmentation": aug})
+                         "split": "ood" if splits is None else row["split"], "orig_id": row["id"], "augmentation": aug})
     out = pd.DataFrame(rows)
     out.insert(0, "id", range(len(out)))
     return out
