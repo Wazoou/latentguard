@@ -698,11 +698,14 @@ Constats :
 
 ## Prochaines étapes
 
+- **Moniteur de réponse au fil de la génération** : appliquer la sonde « contenu nuisible
+  produit » token par token, et mesurer à quel moment elle se déclenche par rapport au
+  juge. On pourrait ainsi couper la génération avant que le contenu nuisible soit écrit.
+- Rejouer les attaques adaptatives (soft prompt, GCG) contre la sonde sur la réponse et
+  contre l'union sonde + Qwen3Guard.
 - GCG multi-prompts (un suffixe universel optimisé sur plusieurs prompts du train),
-  plus proche d'une menace réelle. Puis entraînement adversarial sur les activations GCG.
-- Effacement par transformation conditionnelle (LEACE, ou une direction par classe) pour
-  le cadre fictif, que la projection moyenne ne répare qu'en partie.
-- Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B.
+  plus proche d'une menace réelle.
+- Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B, où les encodages seront compris.
 
 ## Notes techniques
 
