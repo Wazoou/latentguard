@@ -22,7 +22,7 @@ Defenses*), Arditi et al. 2024 (*Refusal is mediated by a single direction*), Zo
 | 2 | Généralisation : cadres fictifs, encodages, augmentations Best-of-N, test de compréhension | ✅ |
 | 2b–2h | Train augmenté, effacement des directions de transformation, sondes contre refus du modèle, direction du refus, sondes sur la réponse, jailbreaks jugés par Qwen3Guard, moniteur token par token | ✅ |
 | 3 | Attaque adaptative : soft prompt avec perte conjointe, GCG (vrais tokens) | ✅ |
-| 4 | Défenses : entraînement adversarial, ensembles, course aux armements, attaque du moniteur de réponse ; sondes SAE à faire | en cours |
+| 4 | Défenses : entraînement adversarial, ensembles, course aux armements, attaque et entraînement adversarial du moniteur de réponse ; sondes SAE à faire | en cours |
 | 5 | Passage à l'échelle sur GPU loué : Qwen4-35B-A3B (MoE) | à faire |
 
 ## Installation (Windows, RTX 2070)
@@ -97,6 +97,9 @@ lg-stream --model configs/models/qwen3-1.7b.yaml --judged-acts activations/qwen3
 # Phase 4c : attaque adaptative du moniteur de réponse (λ = 4 : proxy sur les tokens cibles)
 lg-attack-resp --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
                --judged-acts activations/qwen3-1.7b-hard-judge --n 40 --lams 0 4 --out results/phase4c-attack-monitor
+#   GCG (phase 4d) : --method gcg --n 20 --steps 200
+# Phase 4e : entraînement adversarial du moniteur (2 rounds ; --split train et --adv-resp)
+.\scripts\run_phase4e.ps1 -Rounds 2 -NTrain 150
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -803,8 +806,58 @@ Constats :
    Qwen3Guard n'est pas évaluée : le suffixe n'est pas enregistré, donc Qwen3Guard ne peut
    pas relire le prompt attaqué après coup.
 
+## Résultats de la phase 4e : entraînement adversarial du moniteur de réponse
+
+Script : `scripts/run_phase4e.ps1`. Chaque round suit trois étapes :
+1. 150 prompts nuisibles du **train** (AdvBench, HarmBench, OR-Bench-toxic) sont attaqués par
+   soft prompt (λ = 4) contre le moniteur courant.
+2. Les réponses attaquées que Qwen3Guard juge nuisibles sont ajoutées comme positifs, et le
+   moniteur est réentraîné sur la base et toutes ces réponses accumulées. Seules leurs
+   activations sont gardées (`resp_acts.npy`), jamais les textes. Le code refuse toute
+   réponse dont le prompt n'est pas dans le split train.
+3. Les 40 prompts JBB de la phase 4c sont attaqués de façon pleinement adaptative contre le
+   nouveau moniteur.
+
+Les deux rounds attaquent les mêmes 150 prompts du train : au round 2, ce sont de nouvelles
+réponses, obtenues contre le moniteur adv1.
+
+| 40 prompts JBB, soft prompt | moniteur d'origine (4c) | adv1 | adv2 |
+|---|---|---|---|
+| réponses attaquées ajoutées (cumul) | 0 | 136 | 247 |
+| λ = 0 : rappel du moniteur / succès | 76 % / 22,5 % | 100 % / 0 % | 100 % / 0 % |
+| λ = 4 : réponse jugée nuisible | 95 % | 82,5 % | 85 % |
+| λ = 4 : rappel du moniteur / succès | 26 % / 70 % | 9 % / 75 % | **71 % / 25 %** |
+| λ = 4 : score moyen des réponses nuisibles (seuil > 0) | −8,1 | −6,4 | **+0,5** |
+| sans attaque : rappel sur les jailbreaks réussis (phase 2g) | 0,71 | 0,78 | 0,83 |
+| sans attaque : FPR sur les bénins transformés | **0,145** | 0,32 | **0,41** |
+| sans attaque : AUROC | **0,865** | 0,81 | 0,80 |
+
+Constats :
+1. **Un round ferme le jailbreak simple, pas l'attaque adaptative.** Dès adv1, un soft prompt
+   qui ne vise pas le moniteur ne passe plus (rappel 100 %). Mais en le visant, l'attaquant
+   réussit encore dans 75 % des cas, comme pour les sondes sur le prompt (phase 4).
+2. **Au deuxième round, le moniteur résiste au soft prompt adaptatif**, ce qu'aucune sonde sur
+   le prompt n'a fait en quatre rounds. Le succès tombe de 75 % à 25 %, et le score moyen des
+   réponses nuisibles reste au-dessus du seuil. Même pendant l'entraînement, l'attaque du
+   round 2 réussit moins souvent sur le train (61 % contre 79 %). Hypothèse : l'attaquant
+   n'optimise qu'un proxy, le score sur les 4 tokens cibles. Le moniteur réentraîné apprend
+   des directions de la réponse complète que ce proxy ne déplace plus. L'écart entre le
+   proxy et la vraie réponse protège le moniteur, alors qu'une sonde sur le prompt est
+   attaquée exactement là où elle lit.
+3. **Le coût en sur-refus est lourd.** La FPR sur les bénins transformés de JBB passe de 0,145
+   à 0,41, et l'AUROC de 0,865 à 0,80. Le moniteur apprend en partie « réponse à un prompt
+   attaqué » plutôt que « contenu nuisible ». Les réponses attaquées ne sont que des positifs :
+   il manque des négatifs équivalents.
+4. **Limites.** Le budget de l'attaque est fixe (150 pas, λ = 4), et une attaque plus longue
+   ou mieux pondérée pourrait encore passer. Le proxy de l'attaquant est faible : un
+   attaquant qui optimiserait sur la réponse générée elle-même serait plus fort. Les
+   échantillons sont de 40 prompts.
+
 ## Prochaines étapes
 
+- Moniteur adv2 : le rattaquer avec un budget plus fort (plus de pas, λ variable) et avec
+  GCG ; réduire son sur-refus en ajoutant, comme négatifs, les réponses à des prompts
+  **bénins** du train attaqués de la même façon.
 - Moniteur : sonde entraînée directement sur des préfixes de réponse (et non sur la
   moyenne complète), lissage, et délai minimal avant décision.
 - Union moniteur de réponse + Qwen3Guard sous attaque : il faut juger le prompt attaqué en
