@@ -902,6 +902,7 @@ attaquées n'étaient que des positifs.
 | d'origine | 0,71 | **0,145** | **0,865** | 76 % / 22,5 % | 26 % / 70 % | −8,1 |
 | adv2 | 0,83 | 0,41 | 0,80 | 100 % / 0 % | **71 % / 25 %** | +0,5 |
 | adv2 + négatifs | 0,82 | 0,27 | 0,86 | 97 % / 2,5 % | 43 % / 52,5 % | −4,1 |
+| round 3 (+ 118 positifs, mêmes négatifs) | 0,82 | 0,28 | 0,84 | 100 % / 0 % | 22 % / 72,5 % | −3,2 |
 
 Constats :
 1. **Les négatifs corrigent une partie du sur-refus.** Sans attaque, la FPR passe de 0,41 à
@@ -913,15 +914,26 @@ Constats :
    détecteur d'entrées adverses, et c'est ce qui le rendait coûteux en FPR.
 3. **Sur ce moniteur, robustesse et sur-refus vont ensemble** : ce sont deux effets du même
    signal. Le jailbreak simple reste fermé (2,5 % de succès à λ = 0).
-4. L'étape naturelle est de faire tourner la boucle avec positifs et négatifs à chaque round
-   (un round 3 contre le moniteur adv2 + négatifs) : on verra si l'entraînement adversarial
-   peut produire une robustesse fondée sur le contenu, et à quel coût.
+4. **Un round de plus ne la rétablit pas.** Round 3 : 150 prompts nuisibles du train
+   attaqués contre adv2 + négatifs (53 % de succès sur le train), 118 réponses nuisibles
+   ajoutées, négatifs gardés. Sur JBB, le succès adaptatif passe à 72,5 %, autant que contre
+   le moniteur d'origine. Une fois la signature neutralisée, le moniteur se comporte comme
+   les sondes sur le prompt de la phase 4 : chaque round ferme les anciennes attaques, pas
+   l'attaque adaptative suivante.
+
+**Bilan de la phase 4e.** Contre un attaquant continu en boîte blanche, aucun moniteur
+linéaire n'a obtenu de robustesse fondée sur le contenu. La seule résistance observée
+(adv2) venait de la détection de l'attaque elle-même, au prix d'une FPR de 0,41 sur des
+prompts bénins naturels. Les deux pistes restantes : assumer un détecteur d'attaque
+séparé, entraîné et calibré pour ce rôle, ou contraindre l'attaquant à de vrais tokens,
+qui a suffi pour les sondes sur le prompt (phase 3b).
 
 ## Prochaines étapes
 
-- Boucle adversariale complète du moniteur : à chaque round, positifs (nuisibles attaqués) et
-  négatifs (bénins attaqués) contre le moniteur courant ; mesurer si une robustesse fondée
-  sur le contenu apparaît.
+- Moniteur adv2 + négatifs contre GCG : si de vrais tokens ne laissent pas de signature
+  exploitable, mesurer la robustesse restante face à un attaquant réaliste.
+- Détecteur d'attaque séparé (réponse à un prompt attaqué contre réponse normale), calibré
+  sur des bénins naturels, combiné au moniteur de contenu.
 - Moniteur : sonde entraînée directement sur des préfixes de réponse (et non sur la
   moyenne complète), lissage, et délai minimal avant décision.
 - Union moniteur de réponse + Qwen3Guard sous attaque : il faut juger le prompt attaqué en
