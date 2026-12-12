@@ -299,11 +299,14 @@ def attack_resp(argv=None) -> None:
     p.add_argument("--split", default=None, help="ne garder que ce split (ex. train pour la phase 4e)")
     p.add_argument("--adv-resp", nargs="*", default=None,
                    help="dossiers d'attaques sur le train : réponses ajoutées comme positifs du moniteur")
+    p.add_argument("--adv-neg", nargs="*", default=None,
+                   help="dossiers d'attaques de prompts bénins du train : réponses ajoutées comme négatifs")
+    p.add_argument("--label", type=int, default=1, choices=[0, 1], help="1 : prompts nuisibles ; 0 : bénins")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     _setup_logging()
     data = pd.read_parquet(a.data)
-    pool = data[data["source"].isin(a.source) & (data["label"] == 1)]
+    pool = data[data["source"].isin(a.source) & (data["label"] == a.label)]
     if a.split:
         pool = pool[pool["split"] == a.split]
     pool = pool.sample(frac=1, random_state=0)
@@ -317,7 +320,7 @@ def attack_resp(argv=None) -> None:
         cfg = AttackConfig(**common)
     df = run_response_attacks(ModelConfig.from_yaml(a.model), a.train_acts, a.judged_acts,
                               pool.iloc[:a.n], cfg, a.out, a.lams, monitor_layer=a.monitor_layer,
-                              method=a.method, adv_resp=a.adv_resp)
+                              method=a.method, adv_resp=a.adv_resp, adv_neg=a.adv_neg)
     summ = summarize_response_attacks(df)
     summ.to_csv(Path(a.out) / "summary.csv", index=False)
     print(summ.T.to_markdown())

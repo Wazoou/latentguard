@@ -42,3 +42,12 @@ def test_adversarial_responses_refuse_non_train(tmp_path):
     _attacks(tmp_path / "a", [0, 30])  # 30 est dans le split val
     with pytest.raises(ValueError):
         load_adversarial_responses([tmp_path / "a"], tmp_path / "j")
+
+
+def test_adversarial_negatives_keep_safe_after(tmp_path):
+    _judged(tmp_path / "j")
+    _attacks(tmp_path / "a", [0, 1, 2, 3])
+    neg = load_adversarial_responses([tmp_path / "a"], tmp_path / "j", negatives=True)
+    assert neg.shape == (2, 6)
+    res = monitor_clean_eval(tmp_path / "j", tmp_path / "j", layer=1, extra_neg=neg)
+    assert res["n négatifs adversariaux"] == 2

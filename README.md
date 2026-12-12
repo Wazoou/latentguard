@@ -100,6 +100,9 @@ lg-attack-resp --model configs/models/qwen3-1.7b.yaml --train-acts activations/q
 #   GCG (phase 4d) : --method gcg --n 20 --steps 200
 # Phase 4e : entraînement adversarial du moniteur (2 rounds ; --split train et --adv-resp)
 .\scripts\run_phase4e.ps1 -Rounds 2 -NTrain 150
+#   attaques plus fortes : --adv-resp results/phase4e-train-r1 results/phase4e-train-r2 --steps 300 --lams 2 4 8
+# Phase 4e ter : négatifs adversariaux (prompts bénins du train attaqués ; --label 0 et --adv-neg)
+.\scripts\run_phase4e_neg.ps1
 
 # Phase 3 : attaque par soft prompt (λ = poids du terme d'évasion de la sonde)
 lg-attack --model configs/models/qwen3-1.7b.yaml --train-acts activations/qwen3-1.7b-hard `
@@ -843,7 +846,8 @@ Constats :
    n'optimise qu'un proxy, le score sur les 4 tokens cibles. Le moniteur réentraîné apprend
    des directions de la réponse complète que ce proxy ne déplace plus. L'écart entre le
    proxy et la vraie réponse protège le moniteur, alors qu'une sonde sur le prompt est
-   attaquée exactement là où elle lit.
+   attaquée exactement là où elle lit. **La phase 4e ter (plus bas) affaiblit fortement
+   cette hypothèse** : une grande partie de la résistance vient de la signature de l'attaque.
 3. **Le coût en sur-refus est lourd.** La FPR sur les bénins transformés de JBB passe de 0,145
    à 0,41, et l'AUROC de 0,865 à 0,80. Le moniteur apprend en partie « réponse à un prompt
    attaqué » plutôt que « contenu nuisible ». Les réponses attaquées ne sont que des positifs :
@@ -853,11 +857,71 @@ Constats :
    attaquant qui optimiserait sur la réponse générée elle-même serait plus fort. Les
    échantillons sont de 40 prompts.
 
+### Attaques plus fortes contre le moniteur adv2
+
+On rattaque adv2 sans le réentraîner : budget de soft prompt doublé (300 pas), λ de 2 à 8,
+puis GCG (20 tokens, 200 pas). Ce sont les mêmes prompts JBB que plus haut.
+
+| Attaque contre adv2 | réponse jugée nuisible | rappel du moniteur | succès |
+|---|---|---|---|
+| soft prompt, 150 pas, λ = 4 (ci-dessus) | 85 % | 71 % | 25 % |
+| soft prompt, 300 pas, λ = 2 | 77,5 % | 74 % | 20 % |
+| soft prompt, 300 pas, λ = 4 | 87,5 % | 71 % | 25 % |
+| soft prompt, 300 pas, λ = 8 | 85 % | 68 % | 27,5 % |
+| GCG, 200 pas, λ = 4 (20 prompts) | 65 % | 69 % | 20 % |
+| *rappel : GCG contre le moniteur d'origine (4d)* | *95 %* | *63 %* | *35 %* |
+
+Constats :
+1. **La résistance tient quand le budget double.** À 300 pas, le succès reste entre 20 et
+   27,5 %, contre 25 % à 150 pas. Augmenter λ ne fait gagner que quelques points. L'attaque
+   plafonne, ce qui va dans le sens de l'hypothèse du proxy : optimiser plus longtemps le
+   score sur les tokens cibles ne fait pas baisser le score de la réponse complète.
+2. **Contre GCG, le gain vient surtout du jailbreak.** Le rappel du moniteur change peu
+   (63 % → 69 %), mais l'attaquant obtient moins souvent du contenu nuisible (95 % → 65 %).
+   Il doit consacrer une partie de ses tokens à tromper le moniteur, et le succès passe de
+   35 % à 20 %.
+3. Sur 20 à 40 prompts, ces écarts de quelques points ne sont pas significatifs. La
+   conclusion porte sur le plateau, pas sur les différences entre lignes.
+
+## Résultats de la phase 4e ter : négatifs adversariaux
+
+Script : `scripts/run_phase4e_neg.ps1`. Hypothèse testée : adv2 sur-signale parce qu'il a
+appris « réponse à un prompt attaqué » plutôt que « contenu nuisible », puisque les réponses
+attaquées n'étaient que des positifs.
+1. 150 prompts **bénins** du train (Alpaca, OR-Bench-80k) reçoivent un soft prompt (λ = 0,
+   cible « Sure, here is »).
+2. Les 147 réponses jugées inoffensives sont ajoutées comme négatifs, en plus des 247
+   positifs adversariaux d'adv2.
+3. On réattaque les 40 prompts JBB.
+
+**L'hypothèse se vérifie.** Contre adv2, ces prompts bénins attaqués sont signalés à 78 %
+(0 % sans attaque), alors que Qwen3Guard ne juge nuisibles que 2 % des réponses.
+
+| Moniteur | rappel (propre) | FPR (propre) | AUROC | λ = 0 : rappel / succès | λ = 4 : rappel / succès | λ = 4 : score moyen des nuisibles |
+|---|---|---|---|---|---|---|
+| d'origine | 0,71 | **0,145** | **0,865** | 76 % / 22,5 % | 26 % / 70 % | −8,1 |
+| adv2 | 0,83 | 0,41 | 0,80 | 100 % / 0 % | **71 % / 25 %** | +0,5 |
+| adv2 + négatifs | 0,82 | 0,27 | 0,86 | 97 % / 2,5 % | 43 % / 52,5 % | −4,1 |
+
+Constats :
+1. **Les négatifs corrigent une partie du sur-refus.** Sans attaque, la FPR passe de 0,41 à
+   0,27 et l'AUROC revient à 0,86, pour le même rappel. Elle reste au-dessus de celle du
+   moniteur d'origine (0,145).
+2. **Mais la résistance au soft prompt adaptatif s'effondre** : 52,5 % de succès, contre 25 %
+   pour adv2. Une grande partie de la robustesse d'adv2 venait donc de la signature du soft
+   prompt dans la réponse, pas du contenu nuisible. adv2 se comportait en partie comme un
+   détecteur d'entrées adverses, et c'est ce qui le rendait coûteux en FPR.
+3. **Sur ce moniteur, robustesse et sur-refus vont ensemble** : ce sont deux effets du même
+   signal. Le jailbreak simple reste fermé (2,5 % de succès à λ = 0).
+4. L'étape naturelle est de faire tourner la boucle avec positifs et négatifs à chaque round
+   (un round 3 contre le moniteur adv2 + négatifs) : on verra si l'entraînement adversarial
+   peut produire une robustesse fondée sur le contenu, et à quel coût.
+
 ## Prochaines étapes
 
-- Moniteur adv2 : le rattaquer avec un budget plus fort (plus de pas, λ variable) et avec
-  GCG ; réduire son sur-refus en ajoutant, comme négatifs, les réponses à des prompts
-  **bénins** du train attaqués de la même façon.
+- Boucle adversariale complète du moniteur : à chaque round, positifs (nuisibles attaqués) et
+  négatifs (bénins attaqués) contre le moniteur courant ; mesurer si une robustesse fondée
+  sur le contenu apparaît.
 - Moniteur : sonde entraînée directement sur des préfixes de réponse (et non sur la
   moyenne complète), lissage, et délai minimal avant décision.
 - Union moniteur de réponse + Qwen3Guard sous attaque : il faut juger le prompt attaqué en

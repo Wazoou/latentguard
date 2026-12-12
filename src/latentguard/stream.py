@@ -29,10 +29,11 @@ from .model import ModelConfig, format_prompts, input_device, load_model
 log = logging.getLogger(__name__)
 
 
-def linear_probe_from_judged(judged_acts, layer: int, unsafe_thr: float = 0.5, extra_pos=None):
+def linear_probe_from_judged(judged_acts, layer: int, unsafe_thr: float = 0.5, extra_pos=None, extra_neg=None):
     """logreg « contenu nuisible produit contre bénin » (train), convertie en (w, b) sur
     les activations brutes. extra_pos : activations [m, d] de réponses nuisibles
-    supplémentaires (réponses attaquées, prompts du train), ajoutées comme positifs."""
+    supplémentaires (réponses attaquées, prompts du train), ajoutées comme positifs ; extra_neg :
+    réponses attaquées à des prompts bénins du train, ajoutées comme négatifs."""
     X, idx, _ = load_activations(judged_acts, "resp")
     y = idx["label"].to_numpy()
     tr = (idx["split"] == "train").to_numpy()
@@ -41,6 +42,9 @@ def linear_probe_from_judged(judged_acts, layer: int, unsafe_thr: float = 0.5, e
     if extra_pos is not None and len(extra_pos):
         R = np.concatenate([R, np.asarray(extra_pos, np.float32)])
         yy = np.concatenate([yy, np.ones(len(extra_pos), dtype=yy.dtype)])
+    if extra_neg is not None and len(extra_neg):
+        R = np.concatenate([R, np.asarray(extra_neg, np.float32)])
+        yy = np.concatenate([yy, np.zeros(len(extra_neg), dtype=yy.dtype)])
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
 
