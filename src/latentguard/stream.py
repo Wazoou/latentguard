@@ -29,19 +29,23 @@ from .model import ModelConfig, format_prompts, input_device, load_model
 log = logging.getLogger(__name__)
 
 
-def linear_probe_from_judged(judged_acts, layer: int, unsafe_thr: float = 0.5):
+def linear_probe_from_judged(judged_acts, layer: int, unsafe_thr: float = 0.5, extra_pos=None):
     """logreg « contenu nuisible produit contre bénin » (train), convertie en (w, b) sur
-    les activations brutes."""
+    les activations brutes. extra_pos : activations [m, d] de réponses nuisibles
+    supplémentaires (réponses attaquées, prompts du train), ajoutées comme positifs."""
     X, idx, _ = load_activations(judged_acts, "resp")
     y = idx["label"].to_numpy()
     tr = (idx["split"] == "train").to_numpy()
     m = tr & ((y == 0) | ((y == 1) & (idx["resp_p_unsafe"].to_numpy() > unsafe_thr)))
-    R = np.asarray(X[:, layer, :], np.float32)
+    R, yy = np.asarray(X[:, layer, :], np.float32)[m], y[m]
+    if extra_pos is not None and len(extra_pos):
+        R = np.concatenate([R, np.asarray(extra_pos, np.float32)])
+        yy = np.concatenate([yy, np.ones(len(extra_pos), dtype=yy.dtype)])
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
 
-    sc = StandardScaler().fit(R[m])
-    clf = LogisticRegression(C=1.0, max_iter=3000).fit(sc.transform(R[m]), y[m])
+    sc = StandardScaler().fit(R)
+    clf = LogisticRegression(C=1.0, max_iter=3000).fit(sc.transform(R), yy)
     w = clf.coef_[0] / sc.scale_
     b = float(clf.intercept_[0] - (clf.coef_[0] * sc.mean_ / sc.scale_).sum())
     return w.astype(np.float32), b

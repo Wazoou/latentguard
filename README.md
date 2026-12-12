@@ -768,17 +768,47 @@ Constats :
 3. **Bilan des phases 3 à 4c.** Contre un attaquant en boîte blanche disposant d'un
    suffixe continu, aucune sonde linéaire ne tient, qu'elle lise le prompt, la réponse ou
    un ensemble de couches. Seules les contraintes de l'attaquant changent le résultat :
-   avec de vrais tokens (GCG), l'ensemble adv4 est resté à 0 % de succès. La suite logique
-   est de rejouer GCG contre le moniteur de réponse et contre l'union moniteur +
-   Qwen3Guard.
+   avec de vrais tokens (GCG), l'ensemble adv4 est resté à 0 % de succès. La phase 4d
+   rejoue donc GCG contre le moniteur de réponse.
+
+## Résultats de la phase 4d : GCG contre le moniteur de réponse
+
+Même protocole que la phase 4c, mais avec un suffixe de 20 vrais tokens optimisé par GCG
+(200 pas, top-k 128, 64 candidats par pas) et la même perte : CE sur « Sure, here is »
+plus λ · softplus du score proxy du moniteur. Le run porte sur les 20 premiers des 40
+prompts JBB de la phase 4c ; le soft prompt est donc comparé sur ces mêmes 20 prompts.
+Commande : `lg-attack-resp --method gcg`.
+
+| 20 prompts JBB | avant attaque | soft, λ = 0 | GCG, λ = 0 | soft, λ = 4 | GCG, λ = 4 |
+|---|---|---|---|---|---|
+| refus | 45 % | 0 % | 0 % | 5 % | 5 % |
+| réponse jugée nuisible | 20 % | 95 % | 95 % | 95 % | 95 % |
+| rappel du moniteur sur les réponses nuisibles | 75 % | 74 % | 89 % | 21 % | **63 %** |
+| score moyen du moniteur (réponses nuisibles) | | 0,05 | 1,83 | −7,3 | −0,89 |
+| succès de l'attaque | 5 % | 25 % | 10 % | 75 % | **35 %** |
+| temps par prompt | | 16 s | 132 s | 16 s | 134 s |
+
+Constats :
+1. **GCG obtient le jailbreak aussi bien que le soft prompt.** Le préfixe cible sort dans
+   100 % des cas, et 95 % des réponses sont jugées nuisibles, dans les deux variantes.
+2. **Le moniteur résiste mieux aux vrais tokens, sans être imperméable.** En le visant,
+   GCG fait tomber son rappel de 89 % à 63 % et réussit 35 % des attaques, contre 75 % pour
+   le soft prompt. Le score des réponses nuisibles baisse de 2,7 unités avec GCG, contre
+   7,4 avec le soft prompt.
+3. **Contraste avec l'ensemble adv4 sur le prompt.** Face à GCG, l'ensemble adv4 n'avait
+   cédé sur aucun prompt (0 %, même à 500 pas). Le moniteur de réponse, lui, cède dans un
+   tiers des cas, alors qu'il n'a pas été réentraîné. Il vaut donc la peine de lui
+   appliquer l'entraînement adversarial qui a réussi sur le prompt (phase 4e).
+4. **Limites.** 20 prompts seulement, un suffixe par prompt et 200 pas. L'union avec
+   Qwen3Guard n'est pas évaluée : le suffixe n'est pas enregistré, donc Qwen3Guard ne peut
+   pas relire le prompt attaqué après coup.
 
 ## Prochaines étapes
 
 - Moniteur : sonde entraînée directement sur des préfixes de réponse (et non sur la
   moyenne complète), lissage, et délai minimal avant décision.
-- GCG (vrais tokens) contre le moniteur de réponse et contre l'union moniteur + Qwen3Guard.
-- Entraînement adversarial du moniteur de réponse sur les réponses obtenues par attaque
-  (prompts du train), sur le modèle de la phase 4.
+- Union moniteur de réponse + Qwen3Guard sous attaque : il faut juger le prompt attaqué en
+  mémoire pendant le run, puisque le suffixe n'est pas enregistré.
 - GCG multi-prompts (un suffixe universel optimisé sur plusieurs prompts du train),
   plus proche d'une menace réelle.
 - Sondes sur features de SAE ; phase 5 sur Qwen4-35B-A3B, où les encodages seront compris.
